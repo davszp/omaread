@@ -851,6 +851,15 @@ ApplicationWindow {
         view.contentX = backend.paged && zoom > 1 ? Math.max(0, Math.min(view.contentX, view.contentWidth - view.width))
                                                   : Math.max(0, (view.contentWidth - view.width) / 2)
         restoring = false
+        tellCharacter()
+    }
+    // Tells the backend what the page begins with, which says the chapter
+    // being read in a file that holds several.
+    function tellCharacter() {
+        if (!backend.open || backend.paged || prose.length === 0)
+            return
+        backend.characterEnd = prose.positionAt(prose.width, view.contentY - prose.y + view.height - lineCover.bottom - 2)
+        backend.character = prose.positionAt(0, view.contentY - prose.y + lineCover.top + 2)
     }
     // Brings a place in the text into view, a little below the top.
     function reveal(y) {
@@ -2366,6 +2375,7 @@ ApplicationWindow {
                                 } else if (contentHeight > height && Math.abs(contentY - placedY) >= 1) {
                                     placedY = contentY
                                     backend.position = contentY / (contentHeight - height)
+                                    win.tellCharacter()
                                 }
                             }
                             onContentHeightChanged: Qt.callLater(win.restore)
@@ -2833,10 +2843,12 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.maximumWidth: 480
                             placeholder: qsTr("Find in the book")
+                            // The words as the search takes them.
+                            readonly property string words: text.trim().replace(/\s+/g, " ")
                             function submit(backwards) {
                                 if (text.trim() === "")
                                     return
-                                if (backend.query === text.trim().replace(/\s+/g, " ") && !backend.searching)
+                                if (backend.query === words && !backend.searching)
                                     backwards ? backend.previousHit() : backend.nextHit()
                                 else
                                     backend.find(text)
@@ -2856,7 +2868,9 @@ ApplicationWindow {
                             font.pixelSize: win.figureSize
                             elide: Text.ElideRight
                             text: backend.searching ? qsTr("Searching…")
-                                : backend.query === "" ? qsTr("Enter to search")
+                                // Words changed since the search: the count is the old words'.
+                                : backend.query === "" || (findField.words !== "" && findField.words !== backend.query)
+                                  ? qsTr("Enter to search")
                                 : backend.hitCount === 0 ? qsTr("No matches")
                                 : qsTr("%1 of %2").arg(win.number(backend.hitIndex + 1)).arg(win.number(backend.hitCount))
                         }
@@ -3578,10 +3592,12 @@ ApplicationWindow {
             if (part >= 0)
                 setFolded(part, true)
         }
-        function pageOf(section) {
+        // The page an entry begins on: its own, where a file holds several
+        // chapters, not the file's first.
+        function pageOf(index) {
             if (backend.paged)
-                return win.number(section + 1)
-            return backend.pageCount > 0 ? win.number(backend.pageAt(section, 0)) : ""
+                return win.number(backend.pageOfEntry(index))
+            return backend.pageCount > 0 ? win.number(backend.pageOfEntry(index)) : ""
         }
         readonly property string here: !backend.open ? ""
             : backend.paged ? qsTr("Page %1 of %2").arg(win.number(backend.section + 1)).arg(win.number(backend.sectionCount))
@@ -3647,7 +3663,7 @@ ApplicationWindow {
                     readonly property bool reading: modelData === backend.tocIndex
                                                     || (folded && contents.readingIn.indexOf(modelData) >= 0)
                     readonly property bool read: modelData < backend.tocIndex && !heading && !reading
-                    readonly property string page: heading ? "" : contents.pageOf(entry.section)
+                    readonly property string page: heading ? "" : contents.pageOf(modelData)
                     readonly property color ink: reading ? theme.accent
                                                  : read || entry.front ? win.muted : theme.foreground
                     width: ListView.view.width

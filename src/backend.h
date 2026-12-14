@@ -49,7 +49,7 @@ class Backend : public QObject {
     Q_PROPERTY(QUrl baseUrl READ baseUrl NOTIFY bookChanged)
 
     Q_PROPERTY(int section READ section NOTIFY sectionChanged)
-    Q_PROPERTY(int tocIndex READ tocIndex NOTIFY sectionChanged)
+    Q_PROPERTY(int tocIndex READ tocIndex NOTIFY chapterChanged)
     Q_PROPERTY(QString text READ text NOTIFY textChanged)
     // The links on the pages shown, each {page, x, y, width, height, target, url}
     // with the area as fractions of its page.
@@ -89,7 +89,13 @@ class Backend : public QObject {
     Q_PROPERTY(QStringList transitions READ transitions CONSTANT)
     // Where the reader is, as the book names it: the part and the chapter,
     // "Part II · V", leaving out an entry that only repeats the book's title.
-    Q_PROPERTY(QString chapterLabel READ chapterLabel NOTIFY sectionChanged)
+    Q_PROPERTY(QString chapterLabel READ chapterLabel NOTIFY chapterChanged)
+    // The first character on the page being read, counted into the section's
+    // text: which chapter that is, in a file that holds several.
+    Q_PROPERTY(int character READ character WRITE setCharacter NOTIFY characterChanged)
+    // The last character on that page: a chapter that begins partway down
+    // it is the one the page is named for, as the contents give its page.
+    Q_PROPERTY(int characterEnd READ characterEnd WRITE setCharacterEnd NOTIFY characterChanged)
     // Minutes left at the reader's pace, in this section and in the whole
     // book's text; -1 when the book has no words to count, as a PDF or comic.
     // The book's pages at the window's size and the reading settings, as Space
@@ -183,6 +189,10 @@ public:
     QVariantList links() const { return m_links; }
     double position() const { return m_position; }
     void setPosition(double position);
+    int character() const { return m_character; }
+    void setCharacter(int character);
+    int characterEnd() const { return m_characterEnd; }
+    void setCharacterEnd(int character);
     double progress() const;
     int target() const { return m_target; }
 
@@ -196,7 +206,7 @@ public:
     QVariantList hitList() const;
     static constexpr int listedHits = 300;
     // The part and chapter a section is in, as the footer names them.
-    QString chapterLabelFor(int section) const;
+    QString chapterLabelFor(int section, int character = -1) const;
     QVariantList pageHits() const;
 
     int readingWidth() const { return m_readingWidth; }
@@ -391,6 +401,8 @@ public:
     Q_INVOKABLE QVariantMap pagePreview(int page) const;
     // Goes to a page, leaving a place to come back to.
     Q_INVOKABLE void goToPage(int page);
+    // The page a contents entry begins on; 0 before the pages are counted.
+    Q_INVOKABLE int pageOfEntry(int tocIndex) const;
     // Puts a chapter's images into its document as it arrives. Left to the
     // TextEdit, an image it hasn't drawn before loads late and is never shown.
     Q_INVOKABLE void loadImages(QQuickTextDocument *document);
@@ -416,6 +428,9 @@ signals:
     void sectionChanged();
     void textChanged();
     void positionChanged();
+    void characterChanged();
+    // The chapter being read is another: with the section, or within it.
+    void chapterChanged();
     // Just before new text: the window stops taking its scroll for the
     // reader's place until the new text is laid out and the place restored.
     void textAboutToChange();
@@ -510,6 +525,9 @@ private:
     // By contents entry, for those named only by a number; found after the
     // book opens, with its text.
     QStringList m_openings;
+    int m_character = -1;
+    int m_characterEnd = -1;
+    int m_chapter = -1;
     int m_nextId = 1;
     int m_generation = 0;
     bool m_loading = false;

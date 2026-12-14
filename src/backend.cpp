@@ -61,6 +61,13 @@ Backend::Backend(const QString &stateDirectory, FilePicker *picker, QObject *par
     : QObject(parent),
       m_stateFile((stateDirectory.isEmpty() ? defaultStateDirectory() : stateDirectory) + "/library.json"),
       m_picker(picker ? picker : new PortalFilePicker(this)) {
+    // The chapter being read follows the section, and the place within it.
+    const auto chapter = [this] {
+        m_chapter = tocIndex();
+        emit chapterChanged();
+    };
+    connect(this, &Backend::sectionChanged, this, chapter);
+    connect(this, &Backend::bookChanged, this, chapter);
     m_coverDirectory = stateDirectory.isEmpty()
         ? (qEnvironmentVariable("XDG_CACHE_HOME").isEmpty() ? QDir::homePath() + "/.cache" : qEnvironmentVariable("XDG_CACHE_HOME"))
               + "/omaread/covers"
@@ -500,12 +507,46 @@ QUrl Backend::baseUrl() const {
 }
 
 int Backend::tocIndex() const {
-    int found = -1;
-    if (m_book)
-        for (int i = 0; i < m_book->toc.size(); ++i)
-            if (m_book->toc[i].section <= m_section)
-                found = i;
-    return found;
+    return m_book ? m_book->tocIndexAt(m_section, m_character < 0 ? -1 : std::max(m_character, m_characterEnd)) : -1;
+}
+
+void Backend::setCharacterEnd(int character) {
+    if (character == m_characterEnd)
+        return;
+    m_characterEnd = character;
+    emit characterChanged();
+    if (const int chapter = tocIndex(); chapter != m_chapter) {
+        m_chapter = chapter;
+        emit chapterChanged();
+    }
+}
+
+void Backend::setCharacter(int character) {
+    if (character == m_character)
+        return;
+    m_character = character;
+    emit characterChanged();
+    if (const int chapter = tocIndex(); chapter != m_chapter) {
+        m_chapter = chapter;
+        emit chapterChanged();
+    }
+    // Within a file of several chapters, the time left in this one changes
+    // with the page.
+    emit positionChanged();
+}
+
+int Backend::pageOfEntry(int index) const {
+    if (!m_book || index < 0 || index >= m_book->toc.size())
+        return 0;
+    const int section = m_book->toc[index].section;
+    if (m_book->paged())
+        return section + 1;
+    if (section < 0 || section >= m_pages.size() || m_pages[section].tops.isEmpty())
+        return 0;
+    // The last page that begins at or before the entry.
+    const QList<int> &starts = m_pages[section].characters;
+    const auto it = std::upper_bound(starts.begin(), starts.end(), m_book->tocOffset(index));
+    return m_pagesBefore.value(section) + std::max(1, int(it - starts.begin()));
 }
 
 double Backend::progress() const {
@@ -528,7 +569,7 @@ double Backend::progress() const {
 // name, which then sits under the same name in the heading above; the
 // number is in that heading and in the contents.
 QString Backend::chapterLabel() const {
-    QString label = chapterLabelFor(m_section);
+    QString label = chapterLabelFor(m_section, m_character < 0 ? -1 : std::max(m_character, m_characterEnd));
     static const QRegularExpression numbered(QStringLiteral("^(?:[IVXLCDM]+|[0-9]+)[.:]\\s+(\\S.*)$"));
     const qsizetype last = label.lastIndexOf(QStringLiteral("  ·  "));
     const qsizetype start = last < 0 ? 0 : last + 5;
@@ -537,13 +578,13 @@ QString Backend::chapterLabel() const {
     return label;
 }
 
-QString Backend::chapterLabelFor(int section) const {
+QString Backend::chapterLabelFor(int section, int character) const {
     if (!m_book)
         return {};
     // The chapter under its part, "Part II  ·  I", is named as the contents
     // name it: "Part II  ·  Chapter I".
     static const QString joint = QStringLiteral("  ·  ");
-    QStringList chain = m_book->chapterLabel(section).split(joint);
+    QStringList chain = m_book->chapterLabel(section, character).split(joint);
     chain.last() = chapterTitle(chain.last());
     return chain.join(joint);
 }
@@ -551,7 +592,24 @@ QString Backend::chapterLabelFor(int section) const {
 int Backend::minutesLeftInChapter() const {
     if (!m_book || m_book->words.isEmpty() || m_section >= m_book->words.size())
         return -1;
-    const double left = m_book->words[m_section] * (1 - m_position);
+    double left = m_book->words[m_section] * (1 - m_position);
+    // In a file of several chapters, only to where the next one begins.
+    if (const int chapter = tocIndex(); m_character >= 0 && chapter >= 0 && m_book->tocOffsetsReady()) {
+        const QList<TocEntry> &toc = m_book->toc;
+        bool shared = false;
+        for (const TocEntry &entry : toc)
+            shared = shared || (entry.section == m_section && !entry.fragment.isEmpty());
+        const int length = shared ? int(m_book->plainText(m_section).size()) : 0;
+        if (length > 0) {
+            int end = length;
+            for (int i = chapter + 1; i < toc.size() && toc[i].section == m_section; ++i)
+                if (m_book->tocOffset(i) > m_character) {
+                    end = m_book->tocOffset(i);
+                    break;
+                }
+            left = m_book->words[m_section] * double(end - std::min(m_character, end)) / length;
+        }
+    }
     return int(std::ceil(left / m_wordsPerMinute));
 }
 
@@ -868,6 +926,8 @@ void Backend::loaded(int generation, const QString &path, const Loaded &result) 
     m_open->set(m_book);
     m_section = 0;
     m_position = 0;
+    m_character = -1;
+    m_characterEnd = -1;
     QList<Entry::Bookmark> bookmarks;
     QList<Highlight> highlights;
     bool finished = false;
@@ -923,6 +983,20 @@ void Backend::loaded(int generation, const QString &path, const Loaded &result) 
         book->preparePlainText();
         if (book->paged())
             return;
+        // Where each chapter begins in a file it shares with others, for the
+        // footer's label and the contents' pages.
+        book->prepareTocOffsets();
+        QMetaObject::invokeMethod(qApp, [self, book] {
+            if (!self || self->m_book != book)
+                return;
+            self->m_chapter = self->tocIndex();
+            emit self->chapterChanged();
+            emit self->positionChanged();
+            if (self->m_contentsHeld)
+                self->m_contentsWaiting = true;
+            else
+                emit self->tocChanged();
+        }, Qt::QueuedConnection);
         const QList<TocEntry> &toc = book->toc;
         const auto beginsSection = [&toc](int i) {
             if (!toc[i].fragment.isEmpty())
@@ -1425,6 +1499,8 @@ void Backend::close() {
     m_open->set(nullptr);
     m_section = 0;
     m_position = 0;
+    m_character = -1;
+    m_characterEnd = -1;
     setTarget(-1);
     m_links.clear();
     m_back.clear();
@@ -1450,6 +1526,9 @@ void Backend::goTo(int section, double position) {
     position = std::clamp(position, 0.0, 1.0);
     const bool moved = section != m_section;
     m_section = section;
+    // Until the window says what the page begins with.
+    if (moved)
+        m_character = m_characterEnd = -1;
     m_position = position;
     setTarget(-1);
     if (moved) {
@@ -1496,7 +1575,7 @@ QVariantList Backend::bookmarks() const {
         return list;
     for (const Entry::Bookmark &mark : m_library.first().bookmarks)
         list << QVariantMap{{"section", mark.section}, {"position", mark.position},
-                            {"text", mark.text},       {"chapter", chapterLabelFor(mark.section)}};
+                            {"text", mark.text},       {"chapter", chapterLabelFor(mark.section, int(m_book->placeOf(mark)))}};
     return list;
 }
 
@@ -1571,7 +1650,7 @@ QVariantList Backend::highlights() const {
     for (const Highlight &h : m_library.first().highlights)
         list << QVariantMap{{"section", h.section}, {"start", h.start},     {"end", h.end},
                             {"text", h.text},       {"note", h.note},       {"color", h.color},
-                            {"chapter", chapterLabelFor(h.section)},
+                            {"chapter", chapterLabelFor(h.section, m_book->paged() ? -1 : h.start)},
                             {"x", h.area.x()},      {"y", h.area.y()},      {"width", h.area.width()},
                             {"height", h.area.height()}};
     return list;
@@ -1592,14 +1671,16 @@ QVariantList Backend::notebook() const {
         const Highlight &h = entry.highlights[i];
         marks << Mark{h.section, m_book->placeOf(h),
                       {{"kind", "highlight"}, {"index", i}, {"section", h.section}, {"text", h.text},
-                       {"note", h.note}, {"color", h.color}, {"chapter", chapterLabelFor(h.section)}}};
+                       {"note", h.note}, {"color", h.color},
+                       {"chapter", chapterLabelFor(h.section, m_book->paged() ? -1 : h.start)}}};
     }
     for (int i = 0; i < entry.bookmarks.size(); ++i) {
         const Bookmark &b = entry.bookmarks[i];
         marks << Mark{b.section, m_book->placeOf(b),
                       {{"kind", "bookmark"}, {"index", i}, {"section", b.section}, {"text", b.text},
                        {"note", QString()}, {"color", QString()},
-                       {"chapter", m_book->paged() ? tr("Page %1").arg(b.section + 1) : chapterLabelFor(b.section)}}};
+                       {"chapter", m_book->paged() ? tr("Page %1").arg(b.section + 1)
+                                                     : chapterLabelFor(b.section, int(m_book->placeOf(b)))}}};
     }
     // A bookmark marks where a page starts, so it goes ahead of what's at the same place.
     std::stable_sort(marks.begin(), marks.end(), [](const Mark &x, const Mark &y) {
@@ -2250,16 +2331,20 @@ QVariantMap Backend::pagePreview(int page) const {
     }
     section = std::clamp(section, 0, m_book->sectionCount() - 1);
     QString text;
+    int from = -1, named = -1;
     if (!m_book->paged()) {
         const QString all = m_book->plainText(section);
-        const int from = counted ? m_pages[section].characters.value(index) : 0;
+        from = counted ? m_pages[section].characters.value(index) : 0;
+        // Named as the footer names it: for a chapter that begins on it.
+        named = counted && index + 1 < m_pages[section].characters.size() ? m_pages[section].characters[index + 1] - 1
+                                                                           : counted ? int(all.size()) : from;
         text = all.mid(from, 360);
         for (QChar &c : text)
             if (c == QChar::ParagraphSeparator || c == QChar::LineSeparator || c == '\n')
                 c = ' ';
         text = text.simplified();
     }
-    return {{"section", section}, {"position", position}, {"chapter", chapterLabelFor(section)}, {"text", text}};
+    return {{"section", section}, {"position", position}, {"chapter", chapterLabelFor(section, named)}, {"text", text}};
 }
 
 void Backend::goToPage(int page) {
