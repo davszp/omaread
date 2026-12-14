@@ -870,6 +870,15 @@ ApplicationWindow {
         view.contentX = backend.paged && zoom > 1 ? Math.max(0, Math.min(view.contentX, view.contentWidth - view.width))
                                                   : Math.max(0, (view.contentWidth - view.width) / 2)
         restoring = false
+        tellCharacter()
+    }
+    // Tells the backend what the page begins with, which says the chapter
+    // being read in a file that holds several.
+    function tellCharacter() {
+        if (!backend.open || backend.paged || prose.length === 0)
+            return
+        backend.characterEnd = prose.positionAt(prose.width, view.contentY - prose.y + view.height - lineCover.bottom - 2)
+        backend.character = prose.positionAt(0, view.contentY - prose.y + lineCover.top + 2)
     }
     // Brings a place in the text into view, a little below the top.
     function reveal(y) {
@@ -1019,6 +1028,7 @@ ApplicationWindow {
         const r = prose.positionToRectangle(selectionBar.start)
         const at = prose.mapToItem(Overlay.overlay, r.x, r.y)
         selectionBar.anchorY = at.y
+        selectionBar.anchorBelow = at.y + win.readingSize * 2
         selectionBar.anchorX = prose.mapToItem(Overlay.overlay, prose.width / 2, 0).x
         selectionBar.open()
     }
@@ -1032,6 +1042,7 @@ ApplicationWindow {
         const at = sheet.mapToItem(Overlay.overlay, left + area.width / c.width * sheet.width / 2, top)
         selectionBar.anchorX = at.x
         selectionBar.anchorY = at.y
+        selectionBar.anchorBelow = at.y + area.height / c.height * sheet.height + 10
         selectionBar.open()
     }
     function selectedText() {
@@ -1243,6 +1254,10 @@ ApplicationWindow {
             // A book opened some other way goes back to its shelf up close.
             if (backend.open)
                 win.overview = false
+            // A note's card and the bar over words chosen belong to the book
+            // that was open: another, opened from a terminal, isn't theirs.
+            note.close()
+            selectionBar.close()
             if (!backend.open) {
                 contents.close()
                 notebook.close()
@@ -2395,6 +2410,7 @@ ApplicationWindow {
                                 } else if (contentHeight > height && Math.abs(contentY - placedY) >= 1) {
                                     placedY = contentY
                                     backend.position = contentY / (contentHeight - height)
+                                    win.tellCharacter()
                                 } else if (contentHeight <= height && !backend.paged && backend.section === backend.sectionCount - 1) {
                                     // A last chapter on one screen has nowhere to scroll: it's read.
                                     backend.position = 1
@@ -2866,10 +2882,12 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.maximumWidth: 480
                             placeholder: qsTr("Find in the book")
+                            // The words as the search takes them.
+                            readonly property string words: text.trim().replace(/\s+/g, " ")
                             function submit(backwards) {
                                 if (text.trim() === "")
                                     return
-                                if (backend.query === text.trim().replace(/\s+/g, " ") && !backend.searching)
+                                if (backend.query === words && !backend.searching)
                                     backwards ? backend.previousHit() : backend.nextHit()
                                 else
                                     backend.find(text)
@@ -2889,7 +2907,9 @@ ApplicationWindow {
                             font.pixelSize: win.figureSize
                             elide: Text.ElideRight
                             text: backend.searching ? qsTr("Searching…")
-                                : backend.query === "" ? qsTr("Enter to search")
+                                // Words changed since the search: the count is the old words'.
+                                : backend.query === "" || (findField.words !== "" && findField.words !== backend.query)
+                                  ? qsTr("Enter to search")
                                 : backend.hitCount === 0 ? qsTr("No matches")
                                 : qsTr("%1 of %2").arg(win.number(backend.hitIndex + 1)).arg(win.number(backend.hitCount))
                         }
@@ -3135,7 +3155,13 @@ ApplicationWindow {
         // just chosen: fixed as it opens, so choosing a color or Note, which
         // keeps the highlight, doesn't reshape the bar as it fades.
         property bool editing: false
-        onAboutToShow: editing = highlight >= 0
+        onAboutToShow: {
+            editing = highlight >= 0
+            // A note shown for the pointer resting on its highlight gives way
+            // to the bar, which opens over the same words.
+            if (note.visible && note.peek)
+                note.close()
+        }
         property int start: 0
         property int end: 0
         // On a PDF's page, which page and the area marked; -1 in a book's text.
@@ -3144,7 +3170,10 @@ ApplicationWindow {
         property real anchorX: 0
         property real anchorY: 0
         x: Math.round(Math.max(8, Math.min(win.width - width - 8, anchorX - width / 2)))
-        y: Math.round(anchorY - height - 10 < 8 ? anchorY + win.readingSize * 2 : anchorY - height - 10)
+        // Where it goes when there is no room above: under the first line
+        // chosen, or under the area marked on a PDF's page.
+        property real anchorBelow: 0
+        y: Math.round(anchorY - height - 10 < 8 ? Math.min(win.height - height - 8, anchorBelow) : anchorY - height - 10)
         modal: false
         dim: false
         focus: true
@@ -3602,10 +3631,12 @@ ApplicationWindow {
             if (part >= 0)
                 setFolded(part, true)
         }
-        function pageOf(section) {
+        // The page an entry begins on: its own, where a file holds several
+        // chapters, not the file's first.
+        function pageOf(index) {
             if (backend.paged)
-                return win.number(section + 1)
-            return backend.pageCount > 0 ? win.number(backend.pageAt(section, 0)) : ""
+                return win.number(backend.pageOfEntry(index))
+            return backend.pageCount > 0 ? win.number(backend.pageOfEntry(index)) : ""
         }
         readonly property string here: !backend.open ? ""
             : backend.paged ? qsTr("Page %1 of %2").arg(win.number(backend.section + 1)).arg(win.number(backend.sectionCount))
@@ -3671,7 +3702,7 @@ ApplicationWindow {
                     readonly property bool reading: modelData === backend.tocIndex
                                                     || (folded && contents.readingIn.indexOf(modelData) >= 0)
                     readonly property bool read: modelData < backend.tocIndex && !heading && !reading
-                    readonly property string page: heading ? "" : contents.pageOf(entry.section)
+                    readonly property string page: heading ? "" : contents.pageOf(modelData)
                     readonly property color ink: reading ? theme.accent
                                                  : read || entry.front ? win.muted : theme.foreground
                     width: ListView.view.width

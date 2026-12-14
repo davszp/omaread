@@ -423,11 +423,50 @@ std::shared_ptr<Book> Book::load(const QString &path, int id, Error *error, cons
     return book;
 }
 
-QString Book::chapterLabel(int section) const {
-    int index = -1;
-    for (int i = 0; i < toc.size(); ++i)
-        if (toc[i].section <= section)
-            index = i;
+void Book::prepareTocOffsets() const {
+    {
+        QMutexLocker lock(&m_tocMutex);
+        if (m_tocOffsetsReady)
+            return;
+    }
+    QList<int> all(toc.size());
+    std::iota(all.begin(), all.end(), 0);
+    const QList<int> offsets = QtConcurrent::blockingMapped(all, [this](int index) {
+        return std::max(0, fragmentOffset(toc[index].section, toc[index].fragment));
+    });
+    QMutexLocker lock(&m_tocMutex);
+    m_tocOffsets = offsets;
+    m_tocOffsetsReady = true;
+}
+
+bool Book::tocOffsetsReady() const {
+    QMutexLocker lock(&m_tocMutex);
+    return m_tocOffsetsReady;
+}
+
+int Book::tocOffset(int index) const {
+    QMutexLocker lock(&m_tocMutex);
+    return m_tocOffsets.value(index, 0);
+}
+
+int Book::tocIndexAt(int section, int character) const {
+    QMutexLocker lock(&m_tocMutex);
+    int found = -1, first = -1;
+    for (int i = 0; i < toc.size() && toc[i].section <= section; ++i) {
+        if (toc[i].section == section && first < 0)
+            first = i;
+        if (toc[i].section < section || m_tocOffsets.value(i, 0) <= std::max(0, character))
+            found = i;
+    }
+    // A place not known is in what the section begins with, not in the
+    // chapter before it.
+    if (character < 0 && first >= 0 && (found < 0 || toc[found].section != section))
+        found = first;
+    return found;
+}
+
+QString Book::chapterLabel(int section, int character) const {
+    const int index = tocIndexAt(section, character);
     if (index < 0)
         return {};
     // The entry and the ones it sits under, nearest first.
@@ -457,6 +496,7 @@ double Book::placeOf(const Bookmark &bookmark) const {
 }
 
 QString Book::notesMarkdown(const QList<Highlight> &highlights, const QList<Bookmark> &bookmarks) const {
+    prepareTocOffsets();
     QString out = "# " + title + '\n';
     if (!author.isEmpty())
         out += '\n' + author + '\n';
@@ -478,7 +518,7 @@ QString Book::notesMarkdown(const QList<Highlight> &highlights, const QList<Book
     });
     QString chapter = QStringLiteral("\x01");
     for (const Mark &mark : std::as_const(marks)) {
-        const QString label = chapterLabel(mark.section).replace(QStringLiteral("  ·  "), QStringLiteral(" · "));
+        const QString label = chapterLabel(mark.section, int(mark.place)).replace(QStringLiteral("  ·  "), QStringLiteral(" · "));
         if (label != chapter) {
             chapter = label;
             if (!label.isEmpty())

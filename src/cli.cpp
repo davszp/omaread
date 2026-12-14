@@ -202,13 +202,14 @@ int highlights(const QStringList &arguments) {
     }
     if (command.isJson()) {
         QJsonArray list;
+        book->prepareTocOffsets();
         for (const Highlight &h : std::as_const(marks))
-            list.append(QJsonObject{{"section", h.section + 1}, {"chapter", book->chapterLabel(h.section)},
+            list.append(QJsonObject{{"section", h.section + 1}, {"chapter", book->chapterLabel(h.section, int(book->placeOf(h)))},
                                     {"text", h.text},           {"note", h.note},
                                     {"color", h.color}});
         QJsonArray marked;
         for (const Bookmark &b : std::as_const(bookmarks))
-            marked.append(QJsonObject{{"section", b.section + 1}, {"chapter", book->chapterLabel(b.section)}, {"text", b.text}});
+            marked.append(QJsonObject{{"section", b.section + 1}, {"chapter", book->chapterLabel(b.section, int(book->placeOf(b)))}, {"text", b.text}});
         print(QJsonObject{{"title", book->title}, {"author", book->author}, {"highlights", list}, {"bookmarks", marked}});
         return 0;
     }

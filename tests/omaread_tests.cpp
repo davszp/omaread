@@ -306,6 +306,48 @@ QString writeEpub(const QString &folder, bool ncx = false) {
     return writeZip(path, files) ? path : QString();
 }
 
+// A poem in one file, as Standard Ebooks sets The Divine Comedy: a part
+// and three cantos, each at its own place in the file.
+QString writeCantoEpub(const QString &folder) {
+    const QString path = folder + "/cantos.epub";
+    const QByteArray container = R"(<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>)";
+    const QByteArray opf = R"(<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>The Poem</dc:title></metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="front" href="front.xhtml" media-type="application/xhtml+xml"/>
+    <item id="part" href="part.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="front"/><itemref idref="part"/></spine>
+</package>)";
+    const QByteArray nav = R"(<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body>
+<nav epub:type="toc"><ol>
+  <li><a href="front.xhtml">Foreword</a></li>
+  <li><a href="part.xhtml">Inferno</a><ol>
+    <li><a href="part.xhtml#canto-1">Canto I</a></li>
+    <li><a href="part.xhtml#canto-2">Canto II</a></li>
+    <li><a href="part.xhtml#canto-3">Canto III</a></li></ol></li>
+</ol></nav></body></html>)";
+    QByteArray part = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><h2>Inferno</h2>";
+    for (int canto = 1; canto <= 3; ++canto) {
+        part += "<section id=\"canto-" + QByteArray::number(canto) + "\"><h3>Canto " + QByteArray::number(canto) + "</h3>";
+        for (int line = 0; line < 60; ++line)
+            part += "<p>Canto " + QByteArray::number(canto) + " has a line here, and it is line " + QByteArray::number(line)
+                    + " of sixty.</p>";
+        part += "</section>";
+    }
+    part += "</body></html>";
+    const QByteArray front = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><h2>Foreword</h2><p>A word.</p></body></html>";
+    return writeZip(path, {{"mimetype", "application/epub+zip"}, {"META-INF/container.xml", container},
+                           {"content.opf", opf}, {"nav.xhtml", nav}, {"front.xhtml", front}, {"part.xhtml", part}})
+               ? path : QString();
+}
+
 // A PDF of A5 pages, each saying its number.
 QString writePdf(const QString &folder, int pages) {
     const QString path = folder + "/paper.pdf";
@@ -1125,6 +1167,62 @@ private slots:
         QCOMPARE(again.progressShows(), QString("book"));
         const QVariantMap entry = again.library().value(0).toMap();
         QVERIFY(entry.value("progress").toDouble() > 0.48 && entry.value("progress").toDouble() < 0.5);
+    }
+
+    // Chapters that share a file are told apart by the place in it: the
+    // label, the entry being read, its page and the time left in it.
+    void backendNamesAChapterWithinAFile() {
+        QTemporaryDir state, files;
+        FakePicker picker;
+        Backend backend(state.path(), &picker);
+        backend.openFile(writeCantoEpub(files.path()));
+        QTRY_VERIFY(backend.isOpen());
+        Book::Error error;
+        const auto book = Book::load(files.path() + "/cantos.epub", 1, &error);
+        QVERIFY(book);
+        book->prepareTocOffsets();
+        QCOMPARE(book->toc.size(), 5);
+        const int second = book->tocOffset(3), third = book->tocOffset(4);
+        QVERIFY(book->tocOffset(2) > 0 && second > book->tocOffset(2) && third > second);
+        QVERIFY(book->plainText(1).mid(second, 7) == QString("Canto 2"));
+        // A place not known is in what the file begins with.
+        QCOMPARE(book->tocIndexAt(1), 1);
+        QCOMPARE(book->tocIndexAt(1, second - 1), 2);
+        QCOMPARE(book->tocIndexAt(1, second), 3);
+        QCOMPARE(book->chapterLabel(1, third + 5), QString("Inferno  \u00b7  Canto III"));
+        // Before the first canto, in the part's own heading, it is the part.
+        QCOMPARE(book->tocIndexAt(1, 0), 1);
+
+        backend.goTo(1);
+        QCOMPARE(backend.chapterLabel(), QString("Inferno"));
+        // Once the cantos have been found in the file, on another thread.
+        backend.setCharacter(second + 10);
+        QTRY_COMPARE(backend.tocIndex(), 3);
+        QCOMPARE(backend.chapterLabel(), QString("Inferno  \u00b7  Canto II"));
+        // A page that ends in the next canto's first lines is named for it.
+        backend.setCharacterEnd(third + 10);
+        QCOMPARE(backend.tocIndex(), 4);
+        backend.setCharacterEnd(third - 1);
+        QCOMPARE(backend.tocIndex(), 3);
+        // The time left is to the next canto, not to the file's end.
+        const int inSecond = backend.minutesLeftInChapter();
+        backend.setCharacter(third + 10);
+        backend.setCharacterEnd(third + 20);
+        const int inThird = backend.minutesLeftInChapter();
+        QVERIFY(inSecond >= 2);
+        QVERIFY(std::abs(inThird - inSecond) <= 1);
+        backend.setCharacter((third + int(book->plainText(1).size())) / 2);
+        QVERIFY(backend.minutesLeftInChapter() < inThird);
+        // Each canto has its own page in the contents.
+        backend.setPageLayout(400, 300, "Noto Serif", 16, 1.5, false);
+        QTRY_VERIFY(backend.pageCount() > 3);
+        QVERIFY(backend.pageOfEntry(2) < backend.pageOfEntry(3));
+        QVERIFY(backend.pageOfEntry(3) < backend.pageOfEntry(4));
+        QCOMPARE(backend.pageOfEntry(1), 2);
+        // Another section is again a place not yet known.
+        backend.goTo(0);
+        QCOMPARE(backend.character(), -1);
+        QCOMPARE(backend.chapterLabel(), QString("Foreword"));
     }
 
     void backendNamesThePartAndChapter() {
@@ -3221,6 +3319,76 @@ private slots:
         QTest::mouseClick(window, Qt::LeftButton, {}, onGo);
         QTRY_VERIFY(!note->property("visible").toBool());
         QCOMPARE(backend.section(), 1);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    // A text file opened after a book with a heading is set in the reading
+    // type, not the heading's; and the note a highlight shows the resting
+    // pointer gives way to the bar a click opens on it.
+    void windowSetsATextFileInItsOwnType() {
+        QTemporaryDir dir, files;
+        Translator translator(dir.path() + "/language");
+        Theme theme(dir.path());
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("omaread", backend.createPageProvider());
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        backend.setTransition("none");
+
+        backend.openFile(writeText(files.filePath("story.md"), "# Story\n\nA paragraph under the heading.\n"));
+        QTRY_VERIFY(backend.isOpen());
+        auto *prose = item(window->contentItem(), "prose");
+        QVERIFY(prose);
+        auto *document = prose->property("textDocument").value<QQuickTextDocument *>()->textDocument();
+        const auto first = [&] { return document->firstBlock().begin().fragment().charFormat(); };
+        QTRY_VERIFY(first().fontWeight() > QFont::Normal);
+
+        const QString words = "Plain words, in a file with no type of its own, and enough of them to fill a line or two.";
+        backend.openFile(writeText(files.filePath("plain.txt"), words.toUtf8() + "\n\nA second paragraph.\n"));
+        QTRY_VERIFY(prose->property("text").toString().startsWith("Plain words"));
+        QTRY_VERIFY(!first().hasProperty(QTextFormat::FontWeight));
+        QVERIFY(!first().hasProperty(QTextFormat::FontSizeAdjustment));
+
+        // A highlight on its first words keeps its paint through that.
+        const int index = backend.addHighlight(0, 11, "Plain words", "yellow");
+        backend.setHighlightNote(index, "A note");
+        QTRY_VERIFY(first().background().style() != Qt::NoBrush);
+        QMetaObject::invokeMethod(prose, "typeset");
+        QVERIFY(first().background().style() != Qt::NoBrush);
+
+        QRectF letter;
+        QMetaObject::invokeMethod(prose, "positionToRectangle", Q_RETURN_ARG(QRectF, letter), Q_ARG(int, 3));
+        const QPoint onWords = prose->mapToScene(letter.center()).toPoint();
+        QTest::mouseMove(window, onWords + QPoint(0, 80));
+        QTest::mouseMove(window, onWords);
+        QObject *note = window->findChild<QObject *>("note");
+        QVERIFY(note);
+        QTRY_VERIFY(note->property("visible").toBool());
+        QVERIFY(note->property("peek").toBool());
+        QTest::mouseClick(window, Qt::LeftButton, {}, onWords);
+        QObject *bar = window->findChild<QObject *>("selectionBar");
+        QVERIFY(bar);
+        QTRY_VERIFY(bar->property("visible").toBool());
+        QTRY_VERIFY(!note->property("visible").toBool());
+        // Another book opened meanwhile, as from a terminal, puts the bar away.
+        backend.openFile(files.filePath("story.md"));
+        QTRY_VERIFY(prose->property("text").toString().contains("Story"));
+        QTRY_VERIFY(!bar->property("visible").toBool());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

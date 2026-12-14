@@ -40,7 +40,7 @@ Popup {
     }
     // The pages chapters start on, for Shift with an arrow and the track's marks.
     readonly property var chapterStarts: {
-        const starts = backend.toc.map(e => counted ? backend.pageAt(e.section, 0) : e.section + 1)
+        const starts = backend.toc.map((e, i) => counted ? backend.pageOfEntry(i) : e.section + 1)
         return [...new Set(starts)].sort((a, b) => a - b)
     }
     x: Math.round((win.width - width) / 2)

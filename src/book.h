@@ -110,7 +110,20 @@ public:
     QList<bool> reading;
     // Where a section sits, as the book names it: its part and chapter,
     // "Part II · V", leaving out an entry that only repeats the book's title.
-    QString chapterLabel(int section) const;
+    // The label at a place in a section: `character` counts into the
+    // section's text, for a file that holds several chapters, each at a
+    // fragment of its own; -1 for a place not known, which names what the
+    // section begins in.
+    QString chapterLabel(int section, int character = -1) const;
+    // The contents entry being read at that place; -1 for none.
+    int tocIndexAt(int section, int character = -1) const;
+    // How far into its section's text a contents entry begins: 0 for one
+    // that names the section whole, or before prepareTocOffsets() is done.
+    int tocOffset(int index) const;
+    // Finds where each entry with a fragment begins. Slow in a long book of
+    // few files, so the window runs it on another thread.
+    void prepareTocOffsets() const;
+    bool tocOffsetsReady() const;
     // Makes every section's plain text ready for searching, as the first
     // search would; the window does it in the background once a book opens.
     void preparePlainText() const;
@@ -212,5 +225,8 @@ private:
     // section to a core, and kept: laying out a chapter's HTML to read its
     // words is what a search spends its time on.
     mutable QMutex m_plainMutex;
+    mutable QMutex m_tocMutex;
+    mutable QList<int> m_tocOffsets;
+    mutable bool m_tocOffsetsReady = false;
     mutable QStringList m_plain;
 };
