@@ -1,6 +1,7 @@
 #include "stylesheet.h"
 
 #include <QRegularExpression>
+#include <QSet>
 #include <QXmlStreamReader>
 
 #include <algorithm>
@@ -190,7 +191,9 @@ std::optional<Compound> parseCompound(const QString &text, int *specificity) {
                 }
                 const QString argument = text.mid(start, i - start).trimmed();
                 ++i;
-                if (pseudo == "not") {
+                if (pseudo == "not" && argument.count('(') > 8) {
+                    return std::nullopt;
+                } else if (pseudo == "not") {
                     for (const QString &part : splitTop(argument, ',')) {
                         int ignored = 0;
                         auto negation = parseCompound(part.trimmed(), &ignored);
@@ -260,6 +263,9 @@ std::shared_ptr<Selector> parseSelector(const QString &text) {
         leftToRight << *compound;
         pending = ' ';
     }
+    // Nothing but combinators, as in "> { }", selects nothing.
+    if (leftToRight.isEmpty())
+        return nullptr;
     for (qsizetype i = leftToRight.size() - 1; i >= 0; --i)
         selector->parts << leftToRight[i];
     for (qsizetype i = joins.size() - 1; i >= 0; --i)
@@ -307,27 +313,35 @@ bool matchesCompound(const Compound &compound, const Node *node) {
     return true;
 }
 
-bool matchesFrom(const Selector &selector, int part, const Node *node) {
-    if (!matchesCompound(selector.parts[part], node))
+// A long chain of descendants against deep nesting can be tried in more ways
+// than there is time for, so each match has a budget of steps; no real
+// book's selector comes near it, and one that runs out matches nothing.
+bool matchesFrom(const Selector &selector, int part, const Node *node, int &steps) {
+    if (--steps < 0 || !matchesCompound(selector.parts[part], node))
         return false;
     if (part + 1 >= selector.parts.size())
         return true;
     switch (selector.combinators[part].unicode()) {
     case '>':
-        return node->parent && matchesFrom(selector, part + 1, node->parent);
+        return node->parent && matchesFrom(selector, part + 1, node->parent, steps);
     case '+':
-        return node->previous && matchesFrom(selector, part + 1, node->previous);
+        return node->previous && matchesFrom(selector, part + 1, node->previous, steps);
     case '~':
-        for (const Node *sibling = node->previous; sibling; sibling = sibling->previous)
-            if (matchesFrom(selector, part + 1, sibling))
+        for (const Node *sibling = node->previous; sibling && steps > 0; sibling = sibling->previous)
+            if (matchesFrom(selector, part + 1, sibling, steps))
                 return true;
         return false;
     default:
-        for (const Node *ancestor = node->parent; ancestor; ancestor = ancestor->parent)
-            if (matchesFrom(selector, part + 1, ancestor))
+        for (const Node *ancestor = node->parent; ancestor && steps > 0; ancestor = ancestor->parent)
+            if (matchesFrom(selector, part + 1, ancestor, steps))
                 return true;
         return false;
     }
+}
+
+bool matchesFrom(const Selector &selector, int part, const Node *node) {
+    int steps = 20000;
+    return matchesFrom(selector, part, node, steps);
 }
 
 QList<Declaration> parseDeclarations(const QString &block) {
@@ -532,6 +546,7 @@ public:
         for (const auto &child : body->children)
             if (auto styled = build(child.get(), root)) {
                 moveMargins(styled.get());
+                tightenHeadings(styled.get(), false);
                 write(styled.get(), &out);
                 if (notes)
                     collectNotes(styled.get(), notes);
@@ -822,6 +837,20 @@ private:
             moveMargins(child.get());
     }
 
+    // A heading keeps at most a line and a half beneath it: the three a
+    // book's stylesheet often gives leave a chapter's heading floating at the
+    // top of the page, apart from the text it opens.
+    static void tightenHeadings(Styled *styled, bool inHeading) {
+        if (!styled->node)
+            return;
+        static const QStringList headings = {"h1", "h2", "h3", "h4", "h5", "h6", "hgroup"};
+        inHeading = inHeading || headings.contains(styled->node->tag);
+        if (inHeading && styled->bottom)
+            styled->bottom = std::min(*styled->bottom, 1.5);
+        for (auto &child : styled->children)
+            tightenHeadings(child.get(), inHeading);
+    }
+
     // A footnote or endnote, as EPUB 3 marks them, or as ARIA's roles do.
     static bool isNote(const Node *node) {
         static const QStringList notes = {"footnote", "endnote", "rearnote", "note", "doc-footnote", "doc-endnote"};
@@ -862,6 +891,13 @@ private:
         *out += '<' + styled->tag;
         for (const auto &[name, value] : styled->node->attributes) {
             if (name == "class" || name == "style" || name.startsWith("xmlns"))
+                continue;
+            // Old markup's own colors and typeface are left out like the
+            // stylesheet's, and a background picture with them: it may be
+            // anywhere on the web, and a book has no business calling there.
+            static const QSet<QString> presentational{"background", "bgcolor", "color", "face", "text",
+                                                      "link", "vlink", "alink", "bordercolor"};
+            if (presentational.contains(name.toLower()))
                 continue;
             *out += ' ' + name + "=\"" + escapeText(value).replace('"', "&quot;") + '"';
         }
@@ -915,7 +951,7 @@ Sheet Sheet::parse(const QString &source) {
     int order = 0;
     // Walks the text, taking rules at the top level and inside @supports;
     // @media, @font-face, @page and the rest are left out.
-    std::function<void(const QString &)> walk = [&](const QString &text) {
+    std::function<void(const QString &, int)> walk = [&](const QString &text, int nesting) {
         int i = 0;
         const int n = int(text.size());
         while (i < n) {
@@ -937,8 +973,8 @@ Sheet Sheet::parse(const QString &source) {
             const QString body = text.mid(open + 1, j - open - 2);
             i = j;
             if (prelude.startsWith('@')) {
-                if (prelude.startsWith("@supports", Qt::CaseInsensitive))
-                    walk(body);
+                if (prelude.startsWith("@supports", Qt::CaseInsensitive) && nesting < 8)
+                    walk(body, nesting + 1);
                 continue;
             }
             Rule rule;
@@ -951,7 +987,7 @@ Sheet Sheet::parse(const QString &source) {
                 sheet.rules << rule;
         }
     };
-    walk(css);
+    walk(css, 0);
     return sheet;
 }
 
@@ -1005,9 +1041,16 @@ QString apply(const QByteArray &xhtml, const Rules &rules, QHash<QString, QStrin
     Node root;
     Node *current = &root;
     Node *body = nullptr;
+    // Elements nested deeper than any book sets them stand beside their
+    // ancestor at the limit, as the tree is walked by functions calling
+    // themselves and a page of ten thousand nested tags would end the stack.
+    const int deepest = 256;
+    int depth = 0;
     while (!xml.atEnd()) {
         const auto token = xml.readNext();
         if (token == QXmlStreamReader::StartElement) {
+            if (++depth > deepest)
+                continue;
             auto node = std::make_unique<Node>();
             node->tag = xml.name().toString().toLower();
             for (const auto &a : xml.attributes())
@@ -1021,7 +1064,7 @@ QString apply(const QByteArray &xhtml, const Rules &rules, QHash<QString, QStrin
             if (raw->tag == "body" && !body)
                 body = raw;
         } else if (token == QXmlStreamReader::EndElement) {
-            if (current->parent)
+            if (--depth < deepest && current->parent)
                 current = current->parent;
         } else if (token == QXmlStreamReader::Characters && !xml.isWhitespace()) {
             auto text = std::make_unique<Node>();

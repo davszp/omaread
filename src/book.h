@@ -76,7 +76,7 @@ struct PageLink {
 class Book {
 public:
     enum class Kind { Pdf, Epub, Comic, Markdown, Text };
-    enum class Error { None, Missing, Unreadable, Unsupported, Locked, WrongPassword, Empty };
+    enum class Error { None, Missing, Unreadable, Unsupported, Locked, WrongPassword, Empty, Protected };
 
     ~Book();
 
@@ -88,6 +88,9 @@ public:
     QString path;
     QString title;
     QString author;
+    // The series it's a volume of, and which volume: none for most books.
+    QString series;
+    double seriesIndex = 0;
     QList<TocEntry> toc;
     // The width over height of every section: pages for a paged book, and 0
     // for a flowing one.
@@ -136,6 +139,10 @@ public:
     // A title from a file's name, for a book that names none itself:
     // "the_night-ferry" reads "The Night Ferry".
     static QString titleFromFileName(const QString &path);
+    // An EPUB's series and its place in it, from its package alone, without
+    // reading the rest of the book; false if it couldn't be read.
+    static bool readSeries(const QString &path, QString *series, double *index);
+    static void readSeries(const QByteArray &opf, QString *series, double *index);
 
     // The words read once the given place is reached, and all there are.
     qint64 wordsBefore(int section, double position) const;
@@ -146,6 +153,9 @@ public:
 
     bool paged() const { return kind == Kind::Pdf || kind == Kind::Comic; }
     int sectionCount() const { return paged() ? int(aspects.size()) : int(sections.size()); }
+    // How long it is, in words: a paged book's pages counted as a page of
+    // print holds, so a comic and a novel stand by their size as books.
+    qint64 length() const { return paged() ? qint64(aspects.size()) * 250 : totalWords(); }
     QString kindName() const;
 
     // The section a link inside the book leads to, or -1, and the place in it.

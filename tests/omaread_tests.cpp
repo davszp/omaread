@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QMimeData>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -11,6 +12,7 @@
 #include <QQuickTextDocument>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QElapsedTimer>
 #include <QTemporaryDir>
 #include <QTextBlock>
 #include <QtTest>
@@ -23,16 +25,19 @@
 #include <QGuiApplication>
 #include <QProcess>
 #include <QSignalSpy>
+#include <QThread>
 
 #include <archive.h>
 #include <archive_entry.h>
 
 #include "backend.h"
 #include "book.h"
+#include "onewindow.h"
 #include "filepicker.h"
 #include "pageprovider.h"
 #include "stylesheet.h"
 #include "theme.h"
+#include "themefade.h"
 #include "translator.h"
 
 namespace {
@@ -58,6 +63,30 @@ QQuickItem *item(QQuickItem *from, const QString &name) {
             return found;
     }
     return nullptr;
+}
+
+// A wheel event as Qt on Wayland sends it on a seat with a touchpad: from a
+// device called a touchpad, the mouse's wheel included. A swipe comes in
+// phases with a few pixels a step; a mouse's notch has no phase.
+void sendScroll(QQuickWindow *window, QPointF at, int pixels, int angle, Qt::ScrollPhase phase) {
+    static QPointingDevice touchpad("touchpad", 4242, QInputDevice::DeviceType::TouchPad,
+                                    QPointingDevice::PointerType::Finger,
+                                    QInputDevice::Capability::Position | QInputDevice::Capability::Scroll
+                                        | QInputDevice::Capability::PixelScroll,
+                                    1, 0);
+    QWheelEvent event(at, window->mapToGlobal(at), QPoint(0, pixels), QPoint(0, angle), Qt::NoButton, Qt::NoModifier,
+                      phase, false, Qt::MouseEventNotSynthesized, &touchpad);
+    QCoreApplication::sendEvent(window, &event);
+}
+
+// A two-finger swipe: begun, so many steps of so many pixels, and ended.
+void swipe(QQuickWindow *window, QPointF at, int steps, int pixels) {
+    sendScroll(window, at, 0, 0, Qt::ScrollBegin);
+    for (int i = 0; i < steps; ++i) {
+        sendScroll(window, at, pixels, pixels * 12, Qt::ScrollUpdate);
+        QTest::qWait(8);
+    }
+    sendScroll(window, at, 0, 0, Qt::ScrollEnd);
 }
 
 // A hyprctl that answers with response.json beside it and counts its calls.
@@ -322,6 +351,41 @@ QString writeNotedEpub(const QString &folder) {
         ? path : QString();
 }
 
+// A one-chapter EPUB with the body, stylesheet and title given, and any other
+// files put in beside them.
+QString writeChapterEpub(const QString &path, const QByteArray &body, const QByteArray &css = {},
+                         const QByteArray &title = "Fixture", const QList<QPair<QString, QByteArray>> &more = {},
+                         const QByteArray &manifest = {}) {
+    const QByteArray chapter = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+        "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>One</title>"
+        "<link rel=\"stylesheet\" href=\"style.css\"/></head><body>" + body + "</body></html>";
+    const QByteArray opf = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+        "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+        "<dc:title>" + title + "</dc:title></metadata><manifest>"
+        "<item id=\"one\" href=\"one.xhtml\" media-type=\"application/xhtml+xml\"/>"
+        "<item id=\"css\" href=\"style.css\" media-type=\"text/css\"/>" + manifest + "</manifest>"
+        "<spine><itemref idref=\"one\"/></spine></package>";
+    const QByteArray container = "<?xml version=\"1.0\"?><container version=\"1.0\" "
+        "xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles>"
+        "<rootfile full-path=\"content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>";
+    QList<QPair<QString, QByteArray>> files{{"mimetype", "application/epub+zip"}, {"META-INF/container.xml", container},
+                                            {"content.opf", opf}, {"one.xhtml", chapter}, {"style.css", css}};
+    return writeZip(path, files + more) ? path : QString();
+}
+
+// A drawing that takes minutes to draw: ten levels, each using the one below ten times.
+QByteArray slowDrawing() {
+    QByteArray svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" "
+                     "width=\"300\" height=\"200\"><defs><g id=\"a0\"><rect width=\"1\" height=\"1\"/></g>";
+    for (int level = 1; level <= 10; ++level) {
+        svg += "<g id=\"a" + QByteArray::number(level) + "\">";
+        for (int i = 0; i < 10; ++i)
+            svg += "<use xlink:href=\"#a" + QByteArray::number(level - 1) + "\"/>";
+        svg += "</g>";
+    }
+    return svg + "</defs><use xlink:href=\"#a10\"/></svg>";
+}
+
 // A comic page laid out in panels: a wide one on top, two side by side below,
 // on white with gutters between, as a comic page is drawn.
 QImage panelPage() {
@@ -409,7 +473,192 @@ private slots:
         QCOMPARE(Book::findPanels(page, false).size(), 6);
     }
 
-    void initTestCase() { QQuickStyle::setStyle("Material"); }
+    void panelsWithThinGuttersAreFound() {
+        // Gutters of 7 pixels on a 900-pixel page, as a digital comic's are
+        // once drawn small enough to look for them.
+        QImage page(600, 900, QImage::Format_RGB32);
+        page.fill(Qt::white);
+        QPainter painter(&page);
+        for (int i = 0; i < 6; ++i)
+            painter.fillRect(10 + (i % 2) * 297, 10 + (i / 2) * 297, 290, 290, QColor(i % 2 ? "#2b4f86" : "#c0392b"));
+        painter.end();
+        QCOMPARE(Book::findPanels(page, false).size(), 6);
+    }
+
+    void panelsWhoseArtRunsToTheEdgeAreFound() {
+        // Four panels filling the page to its edges, white gutters between:
+        // the edge is mostly art, so the gutters can't be told from it.
+        QImage page(600, 900, QImage::Format_RGB32);
+        page.fill(Qt::white);
+        QPainter painter(&page);
+        painter.fillRect(0, 0, 600, 440, QColor("#3d7a5a"));
+        painter.fillRect(0, 460, 290, 440, QColor("#d98b3a"));
+        painter.fillRect(310, 460, 290, 440, QColor("#2b4f86"));
+        painter.end();
+        QCOMPARE(Book::findPanels(page, false).size(), 3);
+    }
+
+    void initTestCase(){ QQuickStyle::setStyle("Material"); }
+
+    void epubReadsEveryNamedEntity() {
+        // HTML's names for letters aren't XML's, and older books are full of them.
+        QTemporaryDir dir;
+        Book::Error error;
+        const auto book = Book::load(writeChapterEpub(dir.filePath("entities.epub"),
+            "<p>El ni&ntilde;o Garc&iacute;a pag&oacute; &pound;5; caf&eacute; na&iuml;ve &frac12; &deg;C &times; &Eacute;mile &bogus; &amp; so.</p>",
+            {}, "Garc&iacute;a M&aacute;rquez"), 1, &error);
+        QVERIFY(book);
+        QCOMPARE(book->title, QString("García Márquez"));
+        QCOMPARE(book->plainText(0).simplified(), QString("El niño García pagó £5; café naïve ½ °C × Émile &bogus; & so."));
+    }
+
+    void epubSurvivesStylesAndNestingMadeToBreakIt() {
+        QTemporaryDir dir;
+        Book::Error error;
+        QElapsedTimer timer;
+        timer.start();
+        // A selector of nothing but a combinator, alone and in a list.
+        auto book = Book::load(writeChapterEpub(dir.filePath("combinator.epub"), "<p>Still here.</p>",
+                                                "> { margin: 0 } p, ~ { margin: 0 }"), 1, &error);
+        QVERIFY(book);
+        QVERIFY(book->plainText(0).contains("Still here."));
+        // Ten thousand tags inside one another.
+        book = Book::load(writeChapterEpub(dir.filePath("nested.epub"),
+                                           "<p>" + QByteArray("<i>").repeated(10000) + "Deep down." + QByteArray("</i>").repeated(10000) + "</p>"),
+                          1, &error);
+        QVERIFY(book);
+        QVERIFY(book->plainText(0).contains("Deep down."));
+        // A long chain of descendants that matches nothing, against deep nesting.
+        book = Book::load(writeChapterEpub(dir.filePath("chain.epub"),
+                                           QByteArray("<div>").repeated(45) + "<span>Inside.</span>" + QByteArray("</div>").repeated(45),
+                                           "q " + QByteArray("div ").repeated(22) + "span { margin: 0 }"), 1, &error);
+        QVERIFY(book);
+        QVERIFY(book->plainText(0).contains("Inside."));
+        // Rules nested in @supports and :not() past any use.
+        book = Book::load(writeChapterEpub(dir.filePath("supports.epub"), "<p>Styled.</p>",
+                                           QByteArray("@supports (x:y) {").repeated(4000) + "p{margin:0}" + QByteArray("}").repeated(4000)
+                                               + " p" + QByteArray(":not(").repeated(4000) + "b" + QByteArray(")").repeated(4000) + "{margin:0}"),
+                          1, &error);
+        QVERIFY(book);
+        // A <script> never closed, in a chapter that isn't well-formed.
+        book = Book::load(writeChapterEpub(dir.filePath("script.epub"),
+                                           "<p>Before.<br><script>alert(1)</script> After." + QByteArray("<script ").repeated(100000)),
+                          1, &error);
+        QVERIFY(book);
+        QVERIFY(book->plainText(0).contains("Before."));
+        QVERIFY(!book->plainText(0).contains("alert"));
+        QVERIFY2(timer.elapsed() < 20000, "these books should open at once");
+    }
+
+    void drawingsAreMeasuredWithoutBeingDrawn() {
+        QTemporaryDir dir;
+        Book::Error error;
+        QElapsedTimer timer;
+        timer.start();
+        // In a book, whatever the manifest calls it.
+        const auto book = Book::load(writeChapterEpub(dir.filePath("drawing.epub"), "<p>Seen.</p><img src=\"slow.png\" alt=\"\"/>", {},
+                                                      "Fixture", {{"slow.png", slowDrawing()}},
+                                                      "<item id=\"slow\" href=\"slow.png\" media-type=\"image/png\"/>"), 1, &error);
+        QVERIFY(book);
+        // A plain drawing in black on nothing is still taken for ink, to follow the theme.
+        const QByteArray lettering = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"300\" height=\"100\">"
+                                     "<rect x=\"20\" y=\"20\" width=\"200\" height=\"40\" fill=\"#000\"/></svg>";
+        const auto inked = Book::load(writeChapterEpub(dir.filePath("ink.epub"), "<p>Seen.</p><img src=\"title.svg\" alt=\"\"/>", {},
+                                                       "Fixture", {{"title.svg", lettering}},
+                                                       "<item id=\"title\" href=\"title.svg\" media-type=\"image/svg+xml\"/>"), 1, &error);
+        QVERIFY(inked);
+        QVERIFY2(inked->sections[0].contains("/ink/"), qPrintable(inked->sections[0]));
+        // In a comic it is no page, beside the picture that is one.
+        const QString comic = dir.filePath("drawing.cbz");
+        QVERIFY(writeZip(comic, {{"page1.png", png(30, 20)}, {"page2.png", slowDrawing()}}));
+        const auto pages = Book::load(comic, 2, &error);
+        QVERIFY(pages);
+        QCOMPARE(pages->sectionCount(), 1);
+        QVERIFY2(timer.elapsed() < 10000, "a drawing should be measured, not drawn");
+    }
+
+    void epubLeavesOldMarkupsColorsAndBackgroundsOut() {
+        // Old markup's own colors go like a stylesheet's, and a background
+        // picture named on the web is never asked for.
+        QTemporaryDir dir;
+        Book::Error error;
+        const auto book = Book::load(writeChapterEpub(dir.filePath("old.epub"),
+            "<table background=\"http://example.com/bg.png\"><tr><td bgcolor=\"#ff0000\">"
+            "<font color=\"red\" face=\"Comic Sans MS\">Cell.</font></td></tr></table>"), 1, &error);
+        QVERIFY(book);
+        QVERIFY(book->plainText(0).contains("Cell."));
+        for (const char *gone : {"example.com", "bgcolor", "Comic Sans", "color=\"red\""})
+            QVERIFY2(!book->sections[0].contains(gone), gone);
+    }
+
+    void aSecondWindowHandsItsBookToTheFirst() {
+        // Two windows on one library would each write all of it and undo
+        // each other, so the second gives its file to the first and leaves.
+        QTemporaryDir dir;
+        const QString library = dir.filePath("library.json");
+        auto handOver = [library](const QString &file) {
+            bool taken = false;
+            QThread *asking = QThread::create([&] { taken = OneWindow(library).handOver(file, "token"); });
+            asking->start();
+            while (!asking->wait(10))
+                QCoreApplication::processEvents();
+            delete asking;
+            return taken;
+        };
+        // With no window there, nothing takes it, and this one opens.
+        QVERIFY(!handOver("file:///a.epub"));
+        OneWindow first(library);
+        QSignalSpy handed(&first, &OneWindow::handed);
+        QVERIFY(first.listen());
+        QVERIFY(handOver("file:///b with space.epub"));
+        QCOMPARE(handed.size(), 1);
+        QCOMPARE(handed[0][0].toString(), QString("file:///b with space.epub"));
+        QCOMPARE(handed[0][1].toByteArray(), QByteArray("token"));
+        // With no file, it only comes forward.
+        QVERIFY(handOver(QString()));
+        QCOMPARE(handed[1][0].toString(), QString());
+        // A second can't take the first's place, and another library is its own.
+        OneWindow second(library);
+        QVERIFY(!second.listen());
+        OneWindow other(dir.filePath("other/library.json"));
+        QVERIFY(other.listen());
+        QCOMPARE(handed.size(), 2);
+    }
+
+    void epubSaysWhenItIsCopyProtected() {
+        QTemporaryDir dir;
+        Book::Error error = Book::Error::None;
+        const QByteArray enciphered = "<encryption xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" xmlns:enc=\"http://www.w3.org/2001/04/xmlenc#\">"
+            "<enc:EncryptedData><enc:CipherData><enc:CipherReference URI=\"%1\"/></enc:CipherData></enc:EncryptedData></encryption>";
+        QVERIFY(!Book::load(writeChapterEpub(dir.filePath("sold.epub"), "<p>x</p>", {}, "Sold",
+                                             {{"META-INF/encryption.xml", QByteArray(enciphered).replace("%1", "one.xhtml")}}), 1, &error));
+        QCOMPARE(error, Book::Error::Protected);
+        // Scrambled fonts alone leave a book readable.
+        QVERIFY(Book::load(writeChapterEpub(dir.filePath("fonts.epub"), "<p>x</p>", {}, "Fonts",
+                                            {{"META-INF/encryption.xml", QByteArray(enciphered).replace("%1", "fonts/serif.otf")}}), 1, &error));
+    }
+
+    void textWithoutBlankLinesIsStillCutIntoSections() {
+        QTemporaryDir dir;
+        Book::Error error = Book::Error::None;
+        // One line to a paragraph, as many plain-text novels come.
+        QByteArray lines;
+        for (int i = 0; i < 3000; ++i)
+            lines += "Line " + QByteArray::number(i) + " of a story told a line at a time.\n";
+        auto book = Book::load(writeText(dir.filePath("lines.txt"), lines), 1, &error);
+        QVERIFY(book);
+        QVERIFY(book->sectionCount() > 3);
+        QVERIFY(book->plainText(0).startsWith("Line 0 of"));
+        // Old Mac line endings, and "blank" lines holding a space.
+        book = Book::load(writeText(dir.filePath("spaced.txt"), QByteArray("A paragraph of a fair length, to fill a section in time.\r \r").repeated(2000)), 1, &error);
+        QVERIFY(book);
+        QVERIFY(book->sectionCount() > 3);
+        // Nothing at all is nothing to read.
+        QVERIFY(!Book::load(writeText(dir.filePath("empty.txt"), " \n"), 1, &error));
+        QCOMPARE(error, Book::Error::Empty);
+        QVERIFY(!Book::load(writeText(dir.filePath("empty.md"), ""), 1, &error));
+        QCOMPARE(error, Book::Error::Empty);
+    }
 
     void epubReadsChaptersAndContents() {
         QTemporaryDir dir;
@@ -470,6 +719,24 @@ private slots:
 
         // Images never come out wider than the text.
         QVERIFY(Book::fitImages(one, 500).contains("width=\"500\" height=\"125\""));
+    }
+
+    void headingsKeepTheirTextClose() {
+        // Standard Ebooks gives a chapter's heading three lines beneath it,
+        // which left it floating at the top of the page: at most one and a
+        // half are kept, however the margin reaches the heading's last line.
+        const auto sheet = Styling::Sheet::parse("hgroup { margin: 3em 0; text-align: center; }\n"
+                                                 "h3 { margin: 2em 0 4em; }\n"
+                                                 "p { margin: 0; }\n");
+        const QByteArray xhtml = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body>"
+                                 "<hgroup><h2>I</h2><p>Loomings</p></hgroup><p>Call me Ishmael.</p>"
+                                 "<h3>A part</h3><p>More.</p></body></html>";
+        const QString html = Styling::apply(xhtml, {&sheet});
+        QVERIFY2(html.contains("margin-bottom: 1.5qe\">Loomings</p>"), qPrintable(html));
+        QVERIFY2(html.contains("margin-top: 3qe"), qPrintable(html));
+        QVERIFY2(html.contains("margin-top: 2qe; margin-bottom: 1.5qe\">A part</h3>"), qPrintable(html));
+        QVERIFY(!html.contains("margin-bottom: 3qe"));
+        QVERIFY(!html.contains("margin-bottom: 4qe"));
     }
 
     void booksKeepTheirOwnStyling() {
@@ -590,6 +857,41 @@ private slots:
         QCOMPARE(book->toc[0].title, QString("First"));
         QCOMPARE(book->toc[1].section, 2);
         QCOMPARE(book->toc[1].depth, 1);
+    }
+
+    // A series is its own collection type; the "100 best" lists a book is on
+    // are sets, listed first here, and not its series. Calibre's is read too.
+    void epubKnowsItsSeries() {
+        const QByteArray head = "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\"><metadata>";
+        const QByteArray tail = "</metadata></package>";
+        QString series;
+        double index = 0;
+        Book::readSeries(head + "<meta property=\"group-position\" refines=\"#c2\">5</meta>"
+                         "<meta id=\"c1\" property=\"belongs-to-collection\">The Hundred Best Novels</meta>"
+                         "<meta property=\"collection-type\" refines=\"#c1\">set</meta>"
+                         "<meta property=\"group-position\" refines=\"#c1\">44</meta>"
+                         "<meta id=\"c2\" property=\"belongs-to-collection\">Sherlock Holmes</meta>"
+                         "<meta property=\"collection-type\" refines=\"#c2\">series</meta>" + tail,
+                         &series, &index);
+        QCOMPARE(series, QString("Sherlock Holmes"));
+        QCOMPARE(index, 5.0);
+
+        series.clear(), index = 0;
+        Book::readSeries(head + "<meta name=\"calibre:series\" content=\"Oz\"/>"
+                         "<meta name=\"calibre:series_index\" content=\"2.5\"/>" + tail, &series, &index);
+        QCOMPARE(series, QString("Oz"));
+        QCOMPARE(index, 2.5);
+
+        series.clear(), index = 0;
+        Book::readSeries(head + "<meta id=\"c1\" property=\"belongs-to-collection\">A List</meta>"
+                         "<meta property=\"collection-type\" refines=\"#c1\">set</meta>" + tail, &series, &index);
+        QVERIFY(series.isEmpty());
+
+        // From the file, reading only its package.
+        QTemporaryDir dir;
+        QString none = "unset";
+        QVERIFY(Book::readSeries(writeEpub(dir.path()), &none, &index));
+        QCOMPARE(none, QString("unset"));
     }
 
     void pdfDrawsItsPages() {
@@ -770,9 +1072,9 @@ private slots:
         FakePicker picker;
         {
             Backend backend(state.path(), &picker);
-            QCOMPARE(backend.transition(), QString("slide"));
+            QCOMPARE(backend.transition(), QString("none"));
             backend.setTransition("sideways");
-            QCOMPARE(backend.transition(), QString("slide"));
+            QCOMPARE(backend.transition(), QString("none"));
             backend.setTransition("cover");
             backend.save();
         }
@@ -806,6 +1108,9 @@ private slots:
             // short or too long to say anything are left out.
             backend.noteReading(1, 0.2);
             backend.noteReading(1000, 0.2);
+            QCOMPARE(backend.wordsPerMinute(), 250.0);
+            // So is a screen leafed past: about 200 words in 12 seconds is no one's reading.
+            backend.noteReading(12, 0.2);
             QCOMPARE(backend.wordsPerMinute(), 250.0);
             backend.noteReading(30, 0.2);    // about 200 words in 30 seconds: 400 a minute
             QVERIFY(backend.wordsPerMinute() > 260 && backend.wordsPerMinute() < 270);
@@ -844,13 +1149,15 @@ private slots:
             backend.openFile(path);
             QTRY_VERIFY(backend.isOpen());
             backend.goTo(1);
-            QVERIFY(backend.toggleBookmark(0, 1, "Two.  "));
+            // A picture's placeholder at the page's start isn't one of its words.
+            QVERIFY(backend.toggleBookmark(0, 1, QString(QChar::ObjectReplacementCharacter) + "\nTwo.  "));
             backend.goTo(0);
             QVERIFY(backend.toggleBookmark(0.2, 0.5, "One."));
             // In reading order, with the first words there and the chapter.
             QCOMPARE(backend.bookmarks().size(), 2);
             QCOMPARE(backend.bookmarks()[0].toMap().value("text").toString(), QString("One."));
             QCOMPARE(backend.bookmarks()[1].toMap().value("chapter").toString(), QString("Two"));
+            QCOMPARE(backend.bookmarks()[1].toMap().value("text").toString(), QString("Two."));
             // B on a marked page takes the mark away.
             QVERIFY(!backend.toggleBookmark(0.1, 0.4, ""));
             QCOMPARE(backend.bookmarks().size(), 1);
@@ -911,6 +1218,87 @@ private slots:
         backend.openFile(books.filePath("third.md"));
         QTRY_VERIFY(backend.isOpen());
         QCOMPARE(backend.library().size(), 3);
+        backend.close();
+        // Forgotten and put back, it is listed as it was; then forgotten
+        // again, it stays away as before.
+        backend.forgetPath(books.filePath("third.md"));
+        QCOMPARE(backend.library().size(), 2);
+        backend.unforget();
+        QCOMPARE(backend.library().size(), 3);
+        QVERIFY(titles().contains("Third"));
+        backend.unforget();
+        QCOMPARE(backend.library().size(), 3);
+        // One that arrives half written, as a download does, is read again
+        // once it's whole: its own title, not its file's.
+        QTemporaryDir made;
+        QFile whole(writeEpub(made.path()));
+        QVERIFY(whole.open(QIODevice::ReadOnly));
+        const QByteArray bytes = whole.readAll();
+        writeText(books.filePath("late.epub"), bytes.left(bytes.size() / 2));
+        const auto titleOf = [&](const QString &file) {
+            for (const QVariant &book : backend.library())
+                if (book.toMap().value("path").toString() == books.filePath(file))
+                    return book.toMap().value("title").toString();
+            return QString();
+        };
+        QTRY_COMPARE(titleOf("late.epub"), QString("Late"));
+        QTest::qWait(1200);
+        writeText(books.filePath("late.epub"), bytes);
+        QTRY_COMPARE_WITH_TIMEOUT(titleOf("late.epub"), QString("A Small & Quiet Book"), 10000);
+    }
+
+    // A library begun again, its covers kept: a book whose cover is there
+    // from before is still read for its title, not left at its file's name.
+    void backendReadsABookWhoseCoverItAlreadyHas() {
+        QTemporaryDir first, again, books;
+        FakePicker picker;
+        QVERIFY(QFile::rename(writePdf(books.path(), 1), books.filePath("draft-7.pdf")));
+        const auto titleIn = [](Backend &backend) {
+            return backend.library().isEmpty() ? QString() : backend.library()[0].toMap().value("title").toString();
+        };
+        {
+            Backend backend(first.path(), &picker);
+            backend.setFolders({books.path()});
+            QTRY_COMPARE(titleIn(backend), QString("Paper"));
+            QTRY_VERIFY(!backend.library()[0].toMap().value("cover").toString().isEmpty());
+        }
+        QDir().mkpath(again.filePath("covers"));
+        for (const QFileInfo &cover : QDir(first.filePath("covers")).entryInfoList(QDir::Files))
+            QVERIFY(QFile::copy(cover.filePath(), again.filePath("covers/" + cover.fileName())));
+        Backend backend(again.path(), &picker);
+        backend.setFolders({books.path()});
+        QCOMPARE(titleIn(backend), QString("Draft 7"));
+        QVERIFY(!backend.library()[0].toMap().value("cover").toString().isEmpty());
+        QTRY_COMPARE(titleIn(backend), QString("Paper"));
+    }
+
+    void backendKnowsEachCoversShape() {
+        QTemporaryDir state, books;
+        FakePicker picker;
+        writePdf(books.path(), 1);
+        writeText(books.filePath("plain.md"), "# Plain\nText.\n");
+        Backend backend(state.path(), &picker);
+        backend.setFolders({books.path()});
+        const auto aspectOf = [&](const QString &kind) {
+            for (const QVariant &book : backend.library())
+                if (book.toMap().value("kind").toString() == kind)
+                    return book.toMap().value("aspect").toDouble();
+            return -1.0;
+        };
+        // A page's cover is the page's shape; a book without one has none.
+        QTRY_VERIFY(aspectOf("pdf") > 0.3 && aspectOf("pdf") < 1.5);
+        QCOMPARE(aspectOf("markdown"), 0.0);
+        // And how light it is down the edge a spine shows: a white page's
+        // margin is all but white, and plain; a book without one, not known.
+        const auto edgeOf = [&](const QString &kind, const char *key) {
+            for (const QVariant &book : backend.library())
+                if (book.toMap().value("kind").toString() == kind)
+                    return book.toMap().value(key).toDouble();
+            return -2.0;
+        };
+        QTRY_VERIFY(edgeOf("pdf", "edge") > 0.9);
+        QVERIFY(edgeOf("pdf", "edgeSpread") < 0.1);
+        QCOMPARE(edgeOf("markdown", "edge"), -1.0);
     }
 
     void backendKeepsCoversAndFinishedBooks() {
@@ -1059,6 +1447,42 @@ private slots:
         QVERIFY(!again.rightToLeft());
     }
 
+    void lettersAreNotTakenForPanels() {
+        // A title strip: two words in heavy letters on bare paper, far enough
+        // apart to be cut from each other. Neither is a panel, so the page has none.
+        QImage strip(3600, 900, QImage::Format_RGB32);
+        strip.fill(Qt::white);
+        QPainter painter(&strip);
+        painter.setPen(QPen(QColor("#2a1a10"), 50, Qt::SolidLine, Qt::RoundCap));
+        // Each word a row of joined letters: bowls, with stems that rise
+        // above them or hang below, as a title's hand-drawn letters do.
+        for (int word = 0; word < 2; ++word) {
+            for (int letter = 0; letter < 5; ++letter) {
+                const int x = 500 + word * 1600 + letter * 180;
+                painter.drawEllipse(x + 20, 400, 120, 130);
+                if (letter % 2 == 1)
+                    painter.drawLine(x, 250, x, 520);
+                else if (letter > 0)
+                    painter.drawLine(x, 400, x, 650);
+            }
+        }
+        painter.end();
+        QVERIFY(Book::findPanels(strip, false).isEmpty());
+
+        // Panels that are mostly paper, with only a line around them and a
+        // little drawn inside, are still panels: they are framed.
+        QImage page(600, 900, QImage::Format_RGB32);
+        page.fill(Qt::white);
+        painter.begin(&page);
+        painter.setPen(QPen(Qt::black, 3));
+        for (int i = 0; i < 3; ++i) {
+            painter.drawRect(30, 30 + i * 285, 540, 255);
+            painter.drawEllipse(240, 110 + i * 285, 90, 90);
+        }
+        painter.end();
+        QCOMPARE(Book::findPanels(page, false).size(), 3);
+    }
+
     void comicPagesAreCutIntoPanels() {
         const QList<QRectF> panels = Book::findPanels(panelPage(), false);
         QCOMPARE(panels.size(), 3);
@@ -1140,6 +1564,36 @@ private slots:
         QVERIFY(again.justify());
     }
 
+    void backendRemembersTheTypesHidden() {
+        QTemporaryDir state;
+        FakePicker picker;
+        {
+            Backend backend(state.path(), &picker);
+            QCOMPARE(backend.libraryHidden(), QStringList());
+            // Only the types there are, each once, in their own order.
+            backend.setLibraryHidden({"videos", "documents", "comics", "comics"});
+            QCOMPARE(backend.libraryHidden(), QStringList({"comics", "documents"}));
+            backend.setLibraryFilter("reading");
+            backend.save();
+        }
+        {
+            // Kept beside the filter, each its own.
+            Backend again(state.path(), &picker);
+            QCOMPARE(again.libraryHidden(), QStringList({"comics", "documents"}));
+            QCOMPARE(again.libraryFilter(), QString("reading"));
+        }
+        // A type the state file shouldn't hold is passed over.
+        QFile file(state.filePath("library.json"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QJsonObject saved = QJsonDocument::fromJson(file.readAll()).object();
+        file.close();
+        saved.insert("libraryHidden", QJsonArray{"videos", "books"});
+        QVERIFY(write(state.filePath("library.json"), QJsonDocument(saved).toJson()));
+        Backend later(state.path(), &picker);
+        QCOMPARE(later.libraryHidden(), QStringList({"books"}));
+        QCOMPARE(later.libraryFilter(), QString("reading"));
+    }
+
     void backendAsksForAPassword() {
         QTemporaryDir state, files;
         FakePicker picker;
@@ -1156,6 +1610,44 @@ private slots:
         QTRY_VERIFY(backend.isOpen());
         QVERIFY(backend.passwordFor().isEmpty());
         QCOMPARE(backend.sectionCount(), 2);
+    }
+
+    // Two volumes of a series make a set; opening one keeps it in the set.
+    void backendKeepsASeriesThroughOpening() {
+        QTemporaryDir state, files;
+        auto volume = [&](const QString &name, int place) {
+            const QByteArray opf = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+                "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+                "<dc:title>" + name.toUtf8() + "</dc:title>"
+                "<meta id=\"c1\" property=\"belongs-to-collection\">Oz</meta>"
+                "<meta property=\"collection-type\" refines=\"#c1\">series</meta>"
+                "<meta property=\"group-position\" refines=\"#c1\">" + QByteArray::number(place) + "</meta>"
+                "</metadata><manifest><item id=\"one\" href=\"one.xhtml\" media-type=\"application/xhtml+xml\"/></manifest>"
+                "<spine><itemref idref=\"one\"/></spine></package>";
+            const QByteArray container = "<?xml version=\"1.0\"?><container version=\"1.0\" "
+                "xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles>"
+                "<rootfile full-path=\"content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>";
+            const QByteArray chapter = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+                "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>One</title></head><body><p>Words.</p></body></html>";
+            const QString path = files.path() + "/" + name + ".epub";
+            return writeZip(path, {{"mimetype", "application/epub+zip"}, {"META-INF/container.xml", container},
+                                   {"content.opf", opf}, {"one.xhtml", chapter}}) ? path : QString();
+        };
+        const QString first = volume("Wizard", 1), second = volume("Land", 2);
+        FakePicker picker;
+        Backend backend(state.path(), &picker);
+        backend.openFile(first);
+        QTRY_VERIFY(backend.isOpen());
+        backend.openFile(second);
+        QTRY_COMPARE(backend.title(), QString("Land"));
+        auto series = [&](const QString &title) {
+            for (const QVariant &book : backend.library())
+                if (book.toMap().value("title") == title)
+                    return std::make_pair(book.toMap().value("series").toString(), book.toMap().value("seriesIndex").toDouble());
+            return std::make_pair(QString(), 0.0);
+        };
+        QCOMPARE(series("Wizard"), std::make_pair(QString("Oz"), 1.0));
+        QCOMPARE(series("Land"), std::make_pair(QString("Oz"), 2.0));
     }
 
     void backendSearchesAndFollowsLinks() {
@@ -1469,6 +1961,307 @@ private slots:
         QVERIFY(run.out.startsWith("---\nname: omaread"));
     }
 
+    void chaptersNamedByNumberAreCalledChapters() {
+        QTemporaryDir dir, files;
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        backend.openFile(writeText(files.filePath("numbers.md"),
+                                   "# I\n\nThe first.\n\n# II.\n\nThe second.\n\n# Coda\n\nThe end.\n\n# IV: The Fourth\n\nLast.\n"));
+        QTRY_VERIFY(backend.isOpen());
+        const QVariantList toc = backend.toc();
+        QCOMPARE(toc.size(), 4);
+        // Named as well as numbered: the footer gives the name alone, the
+        // contents both.
+        QCOMPARE(toc[3].toMap().value("title").toString(), QString("IV: The Fourth"));
+        backend.goTo(toc[3].toMap().value("section").toInt());
+        QTRY_COMPARE(backend.chapterLabel(), QString("The Fourth"));
+        QCOMPARE(toc[0].toMap().value("title").toString(), QString("Chapter I"));
+        QCOMPARE(toc[1].toMap().value("title").toString(), QString("Chapter II"));
+        QCOMPARE(toc[2].toMap().value("title").toString(), QString("Coda"));
+        // The footer names it the same way.
+        backend.goTo(toc[1].toMap().value("section").toInt());
+        QTRY_COMPARE(backend.chapterLabel(), QString("Chapter II"));
+    }
+
+    void aBookLoadedWhileHeldWaitsToBeTakenIn() {
+        QTemporaryDir dir, files;
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        const QString path = writeText(files.filePath("held.md"), "# One\n\nWords.\n");
+        // Held, it loads but isn't taken in: the window doesn't change.
+        backend.holdOpening(true);
+        backend.openFile(path);
+        QVERIFY(backend.loading());
+        QTest::qWait(300);
+        QVERIFY(!backend.isOpen());
+        // Let go, it is.
+        backend.holdOpening(false);
+        QVERIFY(backend.isOpen());
+        QVERIFY(!backend.loading());
+        // Let go before it has loaded, it is taken in as soon as it has.
+        backend.close();
+        backend.holdOpening(true);
+        backend.openFile(path);
+        backend.holdOpening(false);
+        QTRY_VERIFY(backend.isOpen());
+    }
+
+    void contentsHeldWaitUntilLetGo() {
+        QTemporaryDir dir, files;
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        // Held, the chapters' opening words are found but not told.
+        backend.holdContents(true);
+        QSignalSpy refreshed(&backend, &Backend::tocChanged);
+        backend.openFile(writeText(files.filePath("held.md"),
+                                   "# I\n\nIt was a dark and stormy night in the town.\n\n"
+                                   "# II\n\nThe morning came grey and cold over the hills.\n"));
+        QTRY_VERIFY(backend.isOpen());
+        QTRY_VERIFY(backend.toc().first().toMap().value("opening").toString() != QString());
+        QTest::qWait(100);
+        const int told = refreshed.count();
+        // Let go, they are told once.
+        backend.holdContents(false);
+        QCOMPARE(refreshed.count(), told + 1);
+        backend.holdContents(false);
+        QCOMPARE(refreshed.count(), told + 1);
+    }
+
+    void contentsShowWhatNumberedChaptersBegin() {
+        // The heading again, and a short line, are passed over; a long first
+        // line is cut at a word, without the mark it stopped on.
+        QCOMPARE(Backend::openingWords("V\n\nThat same evening there was an animated discussion among the staff."),
+                 QString("That same evening there was an animated…"));
+        QCOMPARE(Backend::openingWords("Chapter III\nIt rained all day long."), QString("It rained all day long."));
+        QCOMPARE(Backend::openingWords("XII\nOne, two, three, four, five, six, seven, eight, nine."),
+                 QString("One, two, three, four, five, six, seven…"));
+        QCOMPARE(Backend::openingWords(""), QString());
+        // A part's heading, however long, isn't where its first chapter begins.
+        QCOMPARE(Backend::openingWords("Book One: The History of a Family\nI\nHappy families are all alike in their way.",
+                                       {"I", "Book One: The History of a Family"}),
+                 QString("Happy families are all alike in their…"));
+
+        QTemporaryDir dir, files;
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        QSignalSpy refreshed(&backend, &Backend::tocChanged);
+        backend.openFile(writeText(files.filePath("parts.md"),
+                                   "# Prologue\n\nA word before.\n\n# Part One\n\n## I\n\nIt was a dark and stormy night in the town.\n\n"
+                                   "## II\n\nThe morning came grey and cold over the hills.\n\n# Part Two\n\n"
+                                   "## III\n\nNobody in the village spoke of it again.\n\n## IV: The Last\n\nAnd so it ended.\n"));
+        QTRY_VERIFY(backend.isOpen());
+        QVariantList toc = backend.toc();
+        QCOMPARE(toc.size(), 7);
+        // Each entry knows the part it is in, and a part how many chapters it holds.
+        QCOMPARE(toc[2].toMap().value("parent").toInt(), 1);
+        QCOMPARE(toc[1].toMap().value("parent").toInt(), -1);
+        QCOMPARE(toc[1].toMap().value("chapters").toInt(), 2);
+        QCOMPARE(toc[2].toMap().value("chapters").toInt(), 0);
+        QCOMPARE(toc[2].toMap().value("number").toString(), QString("I"));
+        QCOMPARE(toc[6].toMap().value("number").toString(), QString());
+        // What a chapter named only by its number begins with arrives after
+        // the book, with its text; a named one needs none.
+        QTRY_COMPARE(backend.toc()[2].toMap().value("opening").toString(),
+                     QString("It was a dark and stormy night in the…"));
+        // Told twice: with the book, and with its chapters' words.
+        QVERIFY(refreshed.count() >= 2);
+        toc = backend.toc();
+        QCOMPARE(toc[5].toMap().value("opening").toString(), QString("Nobody in the village spoke of it again."));
+        QCOMPARE(toc[6].toMap().value("opening").toString(), QString());
+        QCOMPARE(toc[2].toMap().value("title").toString(), QString("Chapter I"));
+    }
+
+    void windowFoldsThePartsNotBeingRead() {
+        QTemporaryDir dir, files;
+        Translator translator(dir.path() + "/language");
+        Theme theme(dir.path());
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("omaread", backend.createPageProvider());
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        backend.setTransition("none");
+
+        backend.openFile(writeText(files.filePath("parts.md"),
+                                   "# Prologue\n\nA word before.\n\n# Part One\n\n## I\n\nIt was a dark and stormy night in the town.\n\n"
+                                   "## II\n\nThe morning came grey and cold over the hills.\n\n# Part Two\n\n"
+                                   "## III\n\nNobody in the village spoke of it again.\n\n## IV: The Last\n\nAnd so it ended.\n"));
+        QTRY_VERIFY(backend.isOpen());
+        const int third = backend.toc()[5].toMap().value("section").toInt();
+        backend.goToEntry(5);
+        QTRY_COMPARE(backend.section(), third);
+
+        // Open on the chapter being read, in the part it is in; the part
+        // before is one line.
+        auto *contents = window->findChild<QObject *>("contents");
+        auto *chapters = window->findChild<QObject *>("chapters");
+        QTest::keyClick(window, Qt::Key_T);
+        QTRY_VERIFY(contents->property("opened").toBool());
+        // Prologue, Part One folded, Part Two, III, IV.
+        QCOMPARE(chapters->property("count").toInt(), 5);
+        QCOMPARE(chapters->property("currentIndex").toInt(), 3);
+        // Up to the folded part; Right opens it out, and Left folds it again.
+        QTest::keyClick(window, Qt::Key_Up);
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(chapters->property("currentIndex").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Right);
+        QTRY_COMPARE(chapters->property("count").toInt(), 7);
+        QCOMPARE(chapters->property("currentIndex").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Left);
+        QTRY_COMPARE(chapters->property("count").toInt(), 5);
+        QCOMPARE(chapters->property("currentIndex").toInt(), 1);
+        // Enter on a folded part opens it rather than going there.
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(chapters->property("count").toInt(), 7);
+        QVERIFY(contents->property("visible").toBool());
+        QCOMPARE(backend.section(), third);
+        // On a chapter, Enter goes to it.
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!contents->property("visible").toBool());
+        QCOMPARE(backend.section(), backend.toc()[2].toMap().value("section").toInt());
+        // Opened again, it folds to where the reader now is.
+        QTest::keyClick(window, Qt::Key_T);
+        QTRY_VERIFY(contents->property("opened").toBool());
+        QCOMPARE(chapters->property("count").toInt(), 5);
+        QCOMPARE(chapters->property("currentIndex").toInt(), 2);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!contents->property("visible").toBool());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void windowKeepsItsPlaceUnfoldingAPart() {
+        QTemporaryDir dir, files;
+        Translator translator(dir.path() + "/language");
+        Theme theme(dir.path());
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("omaread", backend.createPageProvider());
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        backend.setTransition("none");
+
+        // Forty parts of three chapters, read in the last: more lines than
+        // the dialog holds.
+        QString markdown;
+        for (int part = 1; part <= 40; ++part) {
+            markdown += QString("# Part %1\n\n").arg(part);
+            for (int chapter = 1; chapter <= 3; ++chapter)
+                markdown += QString("## Chapter %1.%2\n\nWords of the chapter.\n\n").arg(part).arg(chapter);
+        }
+        backend.openFile(writeText(files.filePath("long.md"), markdown.toUtf8()));
+        QTRY_VERIFY(backend.isOpen());
+        backend.goToEntry(backend.toc().size() - 1);
+        QTRY_COMPARE(backend.tocIndex(), int(backend.toc().size()) - 1);
+
+        auto *contents = window->findChild<QObject *>("contents");
+        auto *chapters = qobject_cast<QQuickItem *>(window->findChild<QObject *>("chapters"));
+        QTest::keyClick(window, Qt::Key_T);
+        QTRY_VERIFY(contents->property("opened").toBool());
+        QCOMPARE(chapters->property("count").toInt(), 43);
+        QTRY_VERIFY(chapters->property("contentY").toDouble() > 0);
+        const auto current = [&] { return qobject_cast<QQuickItem *>(chapters->property("currentItem").value<QObject *>()); };
+        const auto onScreen = [&](QQuickItem *row) {
+            const double top = row->y() - chapters->property("contentY").toDouble();
+            return top >= -0.5 && top + row->height() <= chapters->height() + 0.5;
+        };
+        // Up to a part well down the list; Right opens it where it stands,
+        // its chapters below it.
+        for (int i = 0; i < 8; ++i)
+            QTest::keyClick(window, Qt::Key_Up);
+        const int part = chapters->property("currentIndex").toInt();
+        QVERIFY(onScreen(current()));
+        const double at = current()->y() - chapters->property("contentY").toDouble();
+        QTest::keyClick(window, Qt::Key_Right);
+        QTRY_COMPARE(chapters->property("count").toInt(), 46);
+        QCOMPARE(chapters->property("currentIndex").toInt(), part);
+        QTRY_COMPARE(current()->y() - chapters->property("contentY").toDouble(), at);
+        // Left folds it again in place.
+        QTest::keyClick(window, Qt::Key_Left);
+        QTRY_COMPARE(chapters->property("count").toInt(), 43);
+        QTRY_COMPARE(current()->y() - chapters->property("contentY").toDouble(), at);
+        // A click on a folded part opens it out in place too.
+        QTest::keyClick(window, Qt::Key_Up);
+        QQuickItem *row = current();
+        QVERIFY(onScreen(row));
+        const double clickedAt = row->y() - chapters->property("contentY").toDouble();
+        QTest::mouseClick(window, Qt::LeftButton, {}, row->mapToScene(QPointF(row->width() / 2, row->height() / 2)).toPoint());
+        QTRY_COMPARE(chapters->property("count").toInt(), 46);
+        QVERIFY(contents->property("visible").toBool());
+        QTRY_COMPARE(current()->y() - chapters->property("contentY").toDouble(), clickedAt);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!contents->property("visible").toBool());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void windowFadesToANewTheme() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("theme"));
+        QVERIFY(write(dir.path() + "/theme/colors.toml", "background = \"#101010\"\nforeground = \"#e0e0e0\"\n"));
+        Translator translator(dir.path() + "/language");
+        Theme theme(dir.path());
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("omaread", backend.createPageProvider());
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        ThemeFade::install(engine, window, &theme);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *fade = item(window->contentItem(), "themeFade");
+        QVERIFY(fade);
+        QVERIFY(!fade->isVisible());
+
+        // The old colors are pictured as the new arrive, and fade away.
+        QVERIFY(write(dir.path() + "/theme/colors.toml", "background = \"#f4f0e8\"\nforeground = \"#202020\"\n"));
+        QTRY_VERIFY(theme.light());
+        QVERIFY(window->property("themeSnapshot").toString().startsWith("image://themefade/"));
+        QVERIFY(fade->isVisible());
+        QVERIFY(fade->opacity() > 0.5);
+        QCOMPARE(fade->property("status").toInt(), 1);    // Image.Ready
+        QTRY_VERIFY(fade->opacity() > 0 && fade->opacity() < 0.9);
+        QTRY_VERIFY(!fade->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
     void windowSetsTheTextFromTheSettings() {
         QTemporaryDir dir, files;
         Translator translator(dir.path() + "/language");
@@ -1556,6 +2349,11 @@ private slots:
         FakePicker picker;
         Backend backend(dir.path() + "/state", &picker);
         QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
@@ -1616,7 +2414,7 @@ private slots:
         QVERIFY(backend.goBack());
         QCOMPARE(backend.section(), 1);
         // B marks the page, its corner shows it, and the notebook, Ctrl+N's
-        // pane, lists it: Enter goes there.
+        // dialog, lists it: Enter goes there and puts the dialog away.
         QTest::keyClick(window, Qt::Key_B);
         QCOMPARE(backend.bookmarks().size(), 1);
         QTRY_VERIFY(window->property("bookmarkHere").toBool());
@@ -1625,9 +2423,16 @@ private slots:
         QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier);
         QObject *notebook = window->findChild<QObject *>("notebook");
         QTRY_VERIFY(notebook->property("opened").toBool());
+        // While it's open the page keys wait, as for the contents.
+        const double scale = backend.textScale();
+        QTest::keyClick(window, Qt::Key_Plus);
+        QCOMPARE(backend.textScale(), scale);
         QTest::keyClick(window, Qt::Key_Return);
         QCOMPARE(backend.section(), 1);
+        QTRY_VERIFY(!notebook->property("visible").toBool());
         QTRY_VERIFY(window->property("bookmarkHere").toBool());
+        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier);
+        QTRY_VERIFY(notebook->property("opened").toBool());
         // Tab steps through what it lists: highlights alone leave the
         // bookmark out, bookmarks alone bring it back.
         QTest::keyClick(window, Qt::Key_Tab);
@@ -1637,10 +2442,15 @@ private slots:
         QTest::keyClick(window, Qt::Key_Tab);
         QCOMPARE(notebook->property("filter").toString(), QString("bookmarks"));
         QCOMPARE(notebook->property("marks").toList().size(), 1);
-        // The pane stays beside the page until Ctrl+N closes it.
-        QVERIFY(notebook->property("visible").toBool());
+        // Ctrl+N puts it away again, and so does Escape.
         QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier);
         QTRY_VERIFY(!notebook->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier);
+        QTRY_VERIFY(notebook->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!notebook->property("visible").toBool());
+        QVERIFY(backend.isOpen());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
     void windowCountsPagesAsSpaceTurnsThem() {
@@ -1650,6 +2460,11 @@ private slots:
         FakePicker picker;
         Backend backend(dir.path() + "/state", &picker);
         QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
@@ -1715,12 +2530,197 @@ private slots:
                          Qt::NoModifier, Qt::NoScrollPhase, false);
         QCoreApplication::sendEvent(window, &back);
         QTRY_COMPARE(view->property("contentY").toDouble(), tops[3].toDouble());
+        // So do a mouse's notch and a touchpad's swipe from a device Qt calls a
+        // touchpad, as on Wayland: a swipe a page, however long.
+        sendScroll(window, middle, -15, -120, Qt::NoScrollPhase);
+        QTRY_COMPARE(view->property("contentY").toDouble(), tops[4].toDouble());
+        swipe(window, middle, 30, 3);
+        QTRY_COMPARE(view->property("contentY").toDouble(), tops[3].toDouble());
+        QTest::qWait(300);
+        QCOMPARE(view->property("contentY").toDouble(), tops[3].toDouble());
         // Back from a chapter's first page is the last page of the one before.
         QTest::keyClick(window, Qt::Key_End);
         QTRY_COMPARE(backend.section(), 1);
         QTest::keyClick(window, Qt::Key_Left);
         QTRY_COMPARE(backend.section(), 0);
         QTRY_COMPARE(view->property("contentY").toDouble(), tops.last().toDouble());
+
+        // A search turns to the page its match is on, even when the match is in
+        // the page's first lines, and the page stays when Escape puts the bar away.
+        QString marked = "## One\n";
+        for (int i = 0; i < 120; ++i)
+            marked += QString("Mark%1 begins it. ").arg(i, 3, 10, QChar('0')) + QString("Words run on here. ").repeated(1 + i % 7) + "\n\n";
+        backend.openFile(writeText(files.filePath("marked.md"), marked.toUtf8()));
+        QTRY_COMPARE(backend.title(), QString("Marked"));
+        QTRY_VERIFY(backend.pageCount() > 5 && !backend.countingPages());
+        QTRY_COMPARE(window->property("pageTops").toList().size(), backend.pageCount());
+        const QVariantList markedTops = window->property("pageTops").toList();
+        const double third = markedTops[3].toDouble();
+        int from = 0;
+        QMetaObject::invokeMethod(prose, "positionAt", Q_RETURN_ARG(int, from), Q_ARG(qreal, 1.0), Q_ARG(qreal, third + 1));
+        QString words;
+        QMetaObject::invokeMethod(prose, "getText", Q_RETURN_ARG(QString, words), Q_ARG(int, 0), Q_ARG(int, prose->property("length").toInt()));
+        const int markAt = words.indexOf("Mark", from);
+        QVERIFY(markAt >= 0);
+        QRectF line;
+        QMetaObject::invokeMethod(prose, "positionToRectangle", Q_RETURN_ARG(QRectF, line), Q_ARG(int, markAt));
+        QVERIFY(line.y() >= third && line.y() < third + view->height() / 3);
+        auto *finder = item(window->contentItem(), "findField");
+        QTest::keyClick(window, Qt::Key_Slash);
+        QTRY_VERIFY(finder->hasActiveFocus());
+        typeInto(window, words.mid(markAt, 7).toLower());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend.hitCount(), 1);
+        // With the bar open the pages are shorter: the match is on the one shown.
+        QTRY_VERIFY(view->property("contentY").toDouble() <= line.y()
+                    && line.y() < view->property("contentY").toDouble() + view->height());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(window->property("reading").toBool());
+        QTRY_COMPARE(view->property("contentY").toDouble(), third);
+        QTest::qWait(100);
+        QCOMPARE(view->property("contentY").toDouble(), third);
+        // Read on from the match, the bar opened and put away again leaves the
+        // reader's page alone: the match kept isn't gone back to.
+        QTest::keyClick(window, Qt::Key_Space);
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_COMPARE(view->property("contentY").toDouble(), markedTops[5].toDouble());
+        QTest::keyClick(window, Qt::Key_Slash);
+        QTRY_VERIFY(finder->hasActiveFocus());
+        QTest::qWait(100);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(window->property("reading").toBool() && !finder->hasActiveFocus());
+        QTRY_COMPARE(view->property("contentY").toDouble(), markedTops[5].toDouble());
+        QTest::qWait(100);
+        QCOMPARE(view->property("contentY").toDouble(), markedTops[5].toDouble());
+        QCOMPARE(backend.hitCount(), 1);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void windowAsksBeforeForgettingABooksMarks() {
+        QTemporaryDir dir, files;
+        Translator translator(dir.path() + "/language");
+        Theme theme(dir.path());
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("omaread", backend.createPageProvider());
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        backend.setTransition("none");
+        // A book with a highlight, and one with nothing to lose.
+        const QString marked = writeText(files.filePath("marked.md"), "## One\nThe keeper climbed the stairs.\n");
+        backend.openFile(marked);
+        QTRY_VERIFY(backend.isOpen());
+        backend.addHighlight(4, 10, "keeper", "yellow");
+        backend.close();
+        backend.openFile(writeText(files.filePath("plain.md"), "## One\nNothing marked here.\n"));
+        QTRY_VERIFY(backend.isOpen());
+        backend.close();
+        QTRY_VERIFY(window->property("browsing").toBool());
+        QCOMPARE(backend.library().size(), 2);
+        auto selectBook = [&](const QString &path) {
+            const QVariantList shelf = window->property("shelf").toList();
+            for (int i = 0; i < shelf.size(); ++i)
+                if (shelf[i].toMap().value("path").toString() == path)
+                    window->property("shelfView").value<QObject *>()->setProperty("currentIndex", i);
+        };
+        QObject *dialog = window->findChild<QObject *>("forgetDialog");
+        QVERIFY(dialog);
+        // Delete on the marked one asks, and Escape keeps it.
+        selectBook(marked);
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        if (!qEnvironmentVariableIsEmpty("OMAREAD_GRAB")) {
+            QTest::qWait(300);
+            window->grabWindow().save(qEnvironmentVariable("OMAREAD_GRAB"));
+        }
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(backend.library().size(), 2);
+        // Enter on the button that has focus, Cancel, keeps it too.
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(backend.library().size(), 2);
+        // R removes it, and says so, with Undo.
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_R);
+        QTRY_COMPARE(backend.library().size(), 1);
+        QCOMPARE(window->property("toast").toString(), QString("Removed “Marked”"));
+        // Ctrl+Z puts it back, highlight and all.
+        QTRY_VERIFY(window->property("browsing").toBool());
+        QTest::keySequence(window, QKeySequence::Undo);
+        QTRY_COMPARE(backend.library().size(), 2);
+        QCOMPARE(window->property("toast").toString(), QString());
+        bool kept = false;
+        for (const QVariant &book : backend.library())
+            if (book.toMap().value("path").toString() == marked)
+                kept = book.toMap().value("marks").toInt() > 0;
+        QVERIFY(kept);
+        // The unmarked one goes without a question, and a click on Undo
+        // brings it back; once it's back there's nothing more to undo.
+        selectBook(files.filePath("plain.md"));
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTRY_COMPARE(backend.library().size(), 1);
+        QVERIFY(!dialog->property("visible").toBool());
+        // It names the book that went, not the one now standing in its place.
+        QCOMPARE(window->property("toast").toString(), QString("Removed “Plain”"));
+        auto *undo = item(window->contentItem(), "toastUndo");
+        QVERIFY(undo);
+        QTRY_VERIFY(undo->isVisible());
+        // Clicked once it's laid out, as it is by the time it's drawn.
+        QTRY_VERIFY(undo->mapToScene(QPointF(undo->width(), 0)).x() <= window->width());
+        QTest::mouseClick(window, Qt::LeftButton, {}, undo->mapToScene(QPointF(undo->width() / 2, undo->height() / 2)).toPoint());
+        QTRY_COMPARE(backend.library().size(), 2);
+        QTest::keySequence(window, QKeySequence::Undo);
+        QCOMPARE(backend.library().size(), 2);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void aLibraryThatCantBeReadIsSetAsideNotWrittenOver() {
+        QTemporaryDir dir, files;
+        FakePicker picker;
+        QVERIFY(QDir().mkpath(dir.filePath("state")));
+        // Cut short, as by a full disk, with a note in it worth keeping.
+        const QByteArray cut = "{\"books\": [{\"path\": \"/gone.epub\", \"highlights\": [{\"note\": \"precious\"";
+        writeText(dir.filePath("state/library.json"), cut);
+        {
+            Backend backend(dir.filePath("state"), &picker);
+            backend.openFile(writeText(files.filePath("plain.md"), "## One\nSomething to read.\n"));
+            QTRY_VERIFY(backend.isOpen());
+        }
+        const QStringList kept = QDir(dir.filePath("state")).entryList({"library.json.broken-*"});
+        QCOMPARE(kept.size(), 1);
+        QFile copy(dir.filePath("state/" + kept.first()));
+        QVERIFY(copy.open(QIODevice::ReadOnly));
+        QCOMPARE(copy.readAll(), cut);
+    }
+
+    void savingSaysWhenTheLibraryCantBeKept() {
+        QTemporaryDir dir, files;
+        FakePicker picker;
+        // A file where the state's folder should be: nothing can be saved there.
+        writeText(dir.filePath("blocked"), "");
+        Backend backend(dir.filePath("blocked") + "/state", &picker);
+        backend.openFile(writeText(files.filePath("lamp.md"), "## One\nThe keeper.\n"));
+        QTRY_VERIFY(backend.isOpen());
+        backend.save();
+        QVERIFY(backend.error().contains("couldn't be saved"));
     }
 
     void windowHighlightsChosenWords() {
@@ -1777,6 +2777,41 @@ private slots:
         }
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!bar->property("visible").toBool());
+        // With a note on it, resting the pointer on the highlight shows the
+        // note in a card, whose Edit opens the editor.
+        const QPoint away(window->width() - 10, window->height() / 2);
+        backend.setHighlightNote(0, "Who keeps the light.");
+        QObject *note = window->findChild<QObject *>("note");
+        QTest::mouseMove(window, away);
+        QTest::mouseMove(window, click);
+        QTRY_VERIFY(note->property("visible").toBool());
+        QVERIFY(note->property("peek").toBool());
+        QCOMPARE(note->property("highlight").toInt(), 0);
+        QVERIFY(note->property("html").toString().contains("Who keeps the light."));
+        QTest::mouseMove(window, away);
+        QTRY_VERIFY(!note->property("visible").toBool());
+        QTest::mouseMove(window, click);
+        QTRY_VERIFY(note->property("visible").toBool());
+        auto *edit = item(window->contentItem(), "goToNote");
+        QVERIFY(edit);
+        QTRY_VERIFY(edit->isVisible() && edit->width() > 0);
+        QCOMPARE(edit->property("text").toString(), QString("Edit"));
+        const QPoint onEdit = edit->mapToScene(QPointF(edit->width() / 2, edit->height() / 2)).toPoint();
+        // As a hand moves there: across the page between the words and the
+        // card, a step every 30 ms, for most of a second.
+        for (int step = 1; step <= 25; ++step) {
+            QTest::mouseMove(window, click + (onEdit - click) * step / 25);
+            QTest::qWait(30);
+        }
+        QTest::qWait(500);
+        QVERIFY(note->property("visible").toBool());
+        QTest::mouseClick(window, Qt::LeftButton, {}, onEdit);
+        QObject *editor = window->findChild<QObject *>("noteEditor");
+        QTRY_VERIFY(editor->property("visible").toBool());
+        QCOMPARE(editor->property("index").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!editor->property("visible").toBool());
+        QTest::mouseMove(window, away);
         // The notebook lists it, and Enter goes there.
         backend.goTo(0, 1);
         QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier);
@@ -1784,8 +2819,61 @@ private slots:
         QTRY_VERIFY(notebook->property("visible").toBool());
         QTest::keyClick(window, Qt::Key_Return);
         QCOMPARE(backend.target(), 8);
-        QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!notebook->property("visible").toBool());
+        // Looking a word up opens the dictionary's card, which says when
+        // there is no dictionary rather than showing nothing.
+        QObject *lookup = window->findChild<QObject *>("lookup");
+        QVERIFY(lookup);
+        QMetaObject::invokeMethod(lookup, "ask", Q_ARG(QVariant, QString("keeper")));
+        QTRY_VERIFY(lookup->property("visible").toBool());
+        if (!qEnvironmentVariableIsEmpty("OMAREAD_GRAB_LOOKUP")) {
+            QTest::qWait(300);
+            window->grabWindow().save(qEnvironmentVariable("OMAREAD_GRAB_LOOKUP"));
+        }
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!lookup->property("visible").toBool());
+        // After a kept highlight's bar, the bar for words newly chosen draws
+        // its colors without looking for a highlight that isn't there.
+        QVERIFY(backend.highlights().size() >= 1);
+        QMetaObject::invokeMethod(window, "showSelectionBar", Q_ARG(QVariant, 0));
+        QTRY_VERIFY(bar->property("visible").toBool());
+        QVERIFY(bar->property("editing").toBool());
+        QMetaObject::invokeMethod(bar, "close");
+        QTRY_VERIFY(!bar->property("visible").toBool());
+        QMetaObject::invokeMethod(window, "showSelectionBar", Q_ARG(QVariant, -1));
+        QTRY_VERIFY(bar->property("visible").toBool());
+        QVERIFY(!bar->property("editing").toBool());
+        QMetaObject::invokeMethod(bar, "close");
+        QTRY_VERIFY(!bar->property("visible").toBool());
+        // Words chosen with the mouse bring the bar up, and H highlights them
+        // from there, as it does without the bar.
+        QTest::mouseMove(window, away);
+        QTRY_VERIFY(!note->property("visible").toBool());
+        const int marks = backend.highlights().size();
+        const int stairs = 27;
+        QString chosen;
+        QMetaObject::invokeMethod(prose, "getText", Q_RETURN_ARG(QString, chosen), Q_ARG(int, stairs), Q_ARG(int, stairs + 6));
+        QCOMPARE(chosen, QString("stairs"));
+        QRectF from, to;
+        QMetaObject::invokeMethod(prose, "positionToRectangle", Q_RETURN_ARG(QRectF, from), Q_ARG(int, stairs));
+        QMetaObject::invokeMethod(prose, "positionToRectangle", Q_RETURN_ARG(QRectF, to), Q_ARG(int, stairs + 6));
+        const QPoint first = prose->mapToScene(QPointF(from.left() + 1, from.center().y())).toPoint();
+        const QPoint last = prose->mapToScene(QPointF(to.left(), to.center().y())).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, {}, first);
+        for (int step = 1; step <= 6; ++step)
+            QTest::mouseMove(window, first + (last - first) * step / 6);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, last);
+        QTRY_VERIFY(bar->property("visible").toBool());
+        QCOMPARE(bar->property("highlight").toInt(), -1);
+        QCOMPARE(prose->property("selectedText").toString(), QString("stairs"));
+        QTest::keyClick(window, Qt::Key_H);
+        QTRY_COMPARE(backend.highlights().size(), marks + 1);
+        QTRY_VERIFY(!bar->property("visible").toBool());
+        QStringList kept;
+        for (const QVariant &mark : backend.highlights())
+            kept << mark.toMap().value("text").toString();
+        QVERIFY(kept.contains("stairs"));
+        QCOMPARE(prose->property("selectedText").toString(), QString());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
@@ -1824,7 +2912,7 @@ private slots:
         QTRY_COMPARE(window->property("panels").toList().size(), 3);
         QVERIFY(window->property("zoom").toDouble() > 1);
         auto *where = item(window->contentItem(), "where");
-        QCOMPARE(where->property("text").toString(), QString("Panel 1 of 3  ·  Page 1 of 2"));
+        QCOMPARE(where->property("place").toString(), QString("Panel 1 of 3  ·  Page 1 of 2"));
         QTest::keyClick(window, Qt::Key_Space);
         QCOMPARE(window->property("panelIndex").toInt(), 1);
         QTest::keyClick(window, Qt::Key_Space);
@@ -1841,6 +2929,86 @@ private slots:
         QVERIFY(!window->property("panelView").toBool());
         QCOMPARE(window->property("zoom").toDouble(), 1.0);
         QVERIFY(backend.isOpen());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void windowShowsAWidePageAlone() {
+        QTemporaryDir dir, files;
+        Translator translator(dir.path() + "/language");
+        Theme theme(dir.path());
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("omaread", backend.createPageProvider());
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        backend.setTransition("none");
+        // A comic that opens on a title strip, far wider than its pages, and
+        // has a drawing across two pages further in.
+        QImage strip(1200, 290, QImage::Format_RGB32), across(1200, 830, QImage::Format_RGB32);
+        strip.fill(QColor("#2b4f86"));
+        across.fill(QColor("#3d7a5a"));
+        const QString path = files.filePath("strip.cbz");
+        QVERIFY(writeZip(path, {{"0.png", pngOf(strip)}, {"1.png", pngOf(panelPage())}, {"2.png", pngOf(panelPage())},
+                                {"3.png", pngOf(across)}, {"4.png", pngOf(panelPage())}, {"5.png", pngOf(panelPage())},
+                                {"6.png", pngOf(panelPage())}}));
+        backend.openFile(path);
+        QTRY_VERIFY(backend.isOpen());
+        QTRY_COMPARE(backend.sectionCount(), 7);
+        backend.setSpread(true);
+        const auto shown = [&] {
+            QList<int> pages;
+            for (const QVariant &page : window->property("shownPages").toList())
+                pages << page.toInt();
+            return pages;
+        };
+        // Two pages at a time, but for the wide ones, which stand alone: the
+        // pages between them still go in twos, and the last has no partner.
+        const QList<QList<int>> turns{{0}, {1, 2}, {3}, {4, 5}, {6}};
+        auto *where = item(window->contentItem(), "where");
+        QTRY_COMPARE(shown(), turns[0]);
+        QCOMPARE(where->property("place").toString(), QString("Page 1 of 7"));
+        // The strip, far shorter than the window, sits in its middle.
+        auto *spread = item(window->contentItem(), "spread");
+        auto *view = item(window->contentItem(), "view");
+        QVERIFY(spread && view);
+        QTRY_VERIFY(spread->height() > 48 && spread->height() < view->height() / 2);
+        QTRY_VERIFY(qAbs(spread->y() + spread->height() / 2 - view->height() / 2) < 1);
+        for (int i = 1; i < turns.size(); ++i) {
+            QTest::keyClick(window, Qt::Key_Right);
+            QTRY_COMPARE(shown(), turns[i]);
+        }
+        QTest::keyClick(window, Qt::Key_Right);
+        QCOMPARE(shown(), turns.last());
+        // Back goes by the same pages.
+        for (int i = turns.size() - 2; i >= 0; --i) {
+            QTest::keyClick(window, Qt::Key_Left);
+            QTRY_COMPARE(shown(), turns[i]);
+        }
+        // So do the keys that go a page on and back whatever the scroll.
+        QTest::keyClick(window, Qt::Key_BracketRight);
+        QTRY_COMPARE(shown(), turns[1]);
+        QCOMPARE(where->property("place").toString(), QString("Pages 2\u20133 of 7"));
+        QTest::keyClick(window, Qt::Key_BracketRight);
+        QTest::keyClick(window, Qt::Key_BracketRight);
+        QTRY_COMPARE(shown(), turns[3]);
+        QTest::keyClick(window, Qt::Key_BracketLeft);
+        QTRY_COMPARE(shown(), turns[2]);
+        QTest::keyClick(window, Qt::Key_BracketLeft);
+        QTRY_COMPARE(shown(), turns[1]);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
@@ -1951,12 +3119,35 @@ private slots:
         // Choosing the note's number shows the note and stays on the page.
         auto *prose = item(window->contentItem(), "prose");
         QVERIFY(prose);
+        // The number is in the theme's accent, every part of it.
+        auto *document = prose->property("textDocument").value<QQuickTextDocument *>()->textDocument();
+        const auto linkColors = [&] {
+            QSet<QRgb> colors;
+            for (QTextBlock block = document->begin(); block.isValid(); block = block.next())
+                for (auto it = block.begin(); !it.atEnd(); ++it)
+                    if (!it.fragment().charFormat().anchorHref().isEmpty())
+                        colors << it.fragment().charFormat().foreground().color().rgb();
+            return colors;
+        };
+        QTRY_COMPARE(linkColors(), QSet<QRgb>{theme.accent().rgb()});
         QMetaObject::invokeMethod(prose, "linkActivated", Q_ARG(QString, "omaread:1#note-1"));
         QObject *note = window->findChild<QObject *>("note");
         QVERIFY(note);
         QTRY_VERIFY(note->property("visible").toBool());
         QVERIFY(note->property("html").toString().contains("emancipation"));
         QCOMPARE(backend.section(), 0);
+        // In a card at the number, not over the page's foot: just above it,
+        // or below it near the top, and over it from side to side.
+        QVERIFY(note->property("anchored").toBool());
+        {
+            const double y = note->property("y").toDouble(), h = note->property("height").toDouble();
+            const double x = note->property("x").toDouble(), w = note->property("width").toDouble();
+            const double top = note->property("anchorTop").toDouble(), bottom = note->property("anchorBottom").toDouble();
+            const double at = note->property("anchorX").toDouble();
+            QTRY_VERIFY(note->property("below").toBool() ? std::abs(y - bottom - 12) < 2 : std::abs(y + h + 12 - top) < 2);
+            QVERIFY(x <= at && at <= x + w);
+        }
+        QVERIFY(!note->property("peek").toBool());
         if (!qEnvironmentVariableIsEmpty("OMAREAD_GRAB")) {
             QTest::qWait(400);
             window->grabWindow().save(qEnvironmentVariable("OMAREAD_GRAB"));
@@ -1980,9 +3171,56 @@ private slots:
         QCOMPARE(prose->property("selectedText").toString(), QString("1"));
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_VERIFY(note->property("visible").toBool());
+        QVERIFY(note->property("anchored").toBool());
         QCOMPARE(backend.section(), 0);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!note->property("visible").toBool());
+
+        // Resting the pointer on the number peeks at the note, without taking
+        // the keys; moving away closes it.
+        QVariantList links;
+        QMetaObject::invokeMethod(&backend, "linksIn", Q_RETURN_ARG(QVariantList, links),
+                                  Q_ARG(QQuickTextDocument *, prose->property("textDocument").value<QQuickTextDocument *>()));
+        QVERIFY(!links.isEmpty());
+        QRectF number;
+        QMetaObject::invokeMethod(prose, "positionToRectangle", Q_RETURN_ARG(QRectF, number),
+                                  Q_ARG(int, links[0].toMap().value("start").toInt()));
+        const QPoint onNumber = prose->mapToScene(number.center() + QPointF(2, 0)).toPoint();
+        QTest::mouseMove(window, onNumber - QPoint(0, 40));
+        QTest::mouseMove(window, onNumber);
+        QTRY_VERIFY(note->property("visible").toBool());
+        QVERIFY(note->property("peek").toBool());
+        QVERIFY(!window->property("busy").toBool());
+        // The keys still reach the page: P changes what the footer shows.
+        const QString shows = backend.progressShows();
+        QTest::keyClick(window, Qt::Key_P);
+        QTRY_VERIFY(backend.progressShows() != shows);
+        backend.setProgressShows(shows);
+        QTest::mouseMove(window, onNumber + QPoint(0, 200));
+        QTRY_VERIFY(!note->property("visible").toBool());
+        // Moving to the card as a hand does, over the note's text to its
+        // link, keeps it, and the link goes to the note.
+        QTest::mouseMove(window, onNumber);
+        QTRY_VERIFY(note->property("visible").toBool());
+        auto *go = item(window->contentItem(), "goToNote");
+        QTRY_VERIFY(go && go->isVisible() && go->width() > 0);
+        QCOMPARE(go->property("text").toString(), QString("Go to note"));
+        auto *noteBody = item(window->contentItem(), "noteText");
+        const QPoint onBody = noteBody->mapToScene(QPointF(noteBody->width() / 2, noteBody->height() / 2)).toPoint();
+        const QPoint onGo = go->mapToScene(QPointF(go->width() / 2, go->height() / 2)).toPoint();
+        for (int step = 1; step <= 20; ++step) {
+            QTest::mouseMove(window, onNumber + (onBody - onNumber) * step / 20);
+            QTest::qWait(30);
+        }
+        for (int step = 1; step <= 10; ++step) {
+            QTest::mouseMove(window, onBody + (onGo - onBody) * step / 10);
+            QTest::qWait(30);
+        }
+        QTest::qWait(600);
+        QVERIFY(note->property("visible").toBool());
+        QTest::mouseClick(window, Qt::LeftButton, {}, onGo);
+        QTRY_VERIFY(!note->property("visible").toBool());
+        QCOMPARE(backend.section(), 1);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
@@ -1993,6 +3231,11 @@ private slots:
         FakePicker picker;
         Backend backend(dir.path() + "/state", &picker);
         QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
@@ -2017,6 +3260,943 @@ private slots:
         const QVariant image = document->textDocument()->resource(QTextDocument::ImageResource, wide);
         QVERIFY(image.isValid());
         QCOMPARE(image.value<QImage>().width(), 2000);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    // On a shelf, Space held takes a book out from the first moment, and
+    // again once a book's been opened and put away: the library has the keys
+    // whenever it's shown, not the window.
+    void windowHoldsABookOutAtOnce() {
+        QTemporaryDir dir, books;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        writeText(books.filePath("one.md"), "# One\nText.\n");
+        writeText(books.filePath("two.md"), "# Two\nText.\n");
+        backend.setFolders({books.path()});
+        backend.setLibraryView("shelf");
+        backend.setTransition("none");
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("omaread", backend.createPageProvider());
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        auto *bookshelf = item(window->contentItem(), "bookshelf");
+        QTRY_VERIFY(bookshelf->isVisible());
+
+        QTest::keyPress(window, Qt::Key_Space);
+        QCOMPARE(bookshelf->property("peeking").toInt(), bookshelf->property("currentIndex").toInt());
+        QTest::keyRelease(window, Qt::Key_Space);
+        QCOMPARE(bookshelf->property("peeking").toInt(), -1);
+
+        backend.openFile(books.filePath("one.md"));
+        QTRY_VERIFY(backend.isOpen());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!backend.isOpen());
+        QTRY_VERIFY(window->property("browsing").toBool());
+        QTest::keyPress(window, Qt::Key_Space);
+        QCOMPARE(bookshelf->property("peeking").toInt(), bookshelf->property("currentIndex").toInt());
+        QTest::keyRelease(window, Qt::Key_Space);
+        QCOMPARE(bookshelf->property("peeking").toInt(), -1);
+    }
+
+    void windowPutsABookBackOnItsShelf() {
+        QTemporaryDir dir, books;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        writeText(books.filePath("one.md"), "# One\nText.\n");
+        writeText(books.filePath("two.md"), "# Two\nText.\n");
+        writeText(books.filePath("three.md"), "# Two\nAgain.\n");
+        backend.setFolders({books.path()});
+        backend.setLibraryView("shelf");
+        backend.setLibrarySort("title");
+        backend.setTransition("slide");
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("omaread", backend.createPageProvider());
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        auto *bookshelf = item(window->contentItem(), "bookshelf");
+        auto *opening = item(window->contentItem(), "opening");
+        QTRY_COMPARE(bookshelf->property("count").toInt(), 3);
+
+        // Only books of the same title and author are told apart by file.
+        const auto shares = [&](const QString &file) {
+            QVariant result;
+            for (const QVariant &book : backend.library())
+                if (book.toMap().value("fileName").toString() == file)
+                    QMetaObject::invokeMethod(window, "sharesTitle", Q_RETURN_ARG(QVariant, result), Q_ARG(QVariant, book));
+            return result.toBool();
+        };
+        // Once their titles have been read from the files, a moment after they're listed.
+        QTRY_VERIFY(shares("two.md"));
+        QVERIFY(shares("three.md"));
+        QVERIFY(!shares("one.md"));
+
+        // Opened from the shelf and closed, the book goes back to it, chosen.
+        QTest::keyClick(window, Qt::Key_End);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(backend.isOpen());
+        QTRY_VERIFY(!opening->property("running").toBool());
+        const QString path = backend.property("path").toString();
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(opening->property("running").toBool());
+        QTRY_VERIFY(!backend.isOpen());
+        QTRY_VERIFY(!opening->property("running").toBool());
+        const QVariantList shelf = window->property("shelf").toList();
+        const int at = bookshelf->property("currentIndex").toInt();
+        QCOMPARE(shelf.value(at).toMap().value("path").toString(), path);
+        QTRY_VERIFY(window->property("browsing").toBool());
+
+        // Esc while it's still opening isn't lost: open, it goes back.
+        QTest::keyClick(window, Qt::Key_Return);
+        // Off once its spine is pictured, a frame or so.
+        QTRY_VERIFY(opening->property("running").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(opening->property("closing").toBool());
+        QTRY_VERIFY(!opening->property("running").toBool());
+        QVERIFY(!backend.isOpen());
+
+        // From the covers and the list, the book is carried as from the
+        // shelf, and goes back to its place there, chosen.
+        for (const char *view : {"grid", "list"}) {
+            backend.setLibraryView(view);
+            auto *shown = item(window->contentItem(), qstrcmp(view, "grid") == 0 ? "shelf" : "shelfList");
+            QTRY_VERIFY(shown->isVisible());
+            shown->setProperty("currentIndex", 1);
+            QTest::keyClick(window, Qt::Key_Return);
+            QVERIFY2(opening->property("running").toBool(), view);
+            QTRY_VERIFY(backend.isOpen());
+            QTRY_VERIFY(!opening->property("running").toBool());
+            const QString opened = backend.property("path").toString();
+            QTest::keyClick(window, Qt::Key_Escape);
+            QVERIFY2(opening->property("running").toBool(), view);
+            QTRY_VERIFY(!opening->property("running").toBool());
+            const QVariantList books = window->property("shelf").toList();
+            QCOMPARE(books.value(shown->property("currentIndex").toInt()).toMap().value("path").toString(), opened);
+        }
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void windowShowsOneTypeAtATime() {
+        QTemporaryDir dir, books;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        writeText(books.filePath("one.md"), "# One\nText.\n");
+        writeText(books.filePath("two.md"), "# Two\nText.\n");
+        backend.setFolders({books.path()});
+        backend.setLibraryView("shelf");
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("omaread", backend.createPageProvider());
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        auto *bookshelf = item(window->contentItem(), "bookshelf");
+        auto *tag = item(window->contentItem(), "shelfShowingTag");
+        auto *menu = window->findChild<QObject *>("sortMenu");
+        QVERIFY(menu);
+        const auto shown = [&] { return window->property("shelf").toList().size(); };
+        const auto types = [&] { return window->property("shownTypes").toStringList(); };
+        const auto toggle = [&](const QString &type) { QMetaObject::invokeMethod(window, "toggleType", Q_ARG(QVariant, type)); };
+        // The menu's rows: the orders, and a row a type when there is a choice.
+        const auto rows = [&] { return menu->property("count").toInt(); };
+        QTRY_COMPARE(bookshelf->property("count").toInt(), 2);
+
+        // Documents alone: no types to choose, and T does nothing.
+        const int before = rows();
+        QTest::keyClick(window, Qt::Key_T);
+        QCOMPARE(backend.libraryHidden(), QStringList());
+
+        // A book beside them, and there is a choice, in the order's menu.
+        writeChapterEpub(books.filePath("novel.epub"), "<p>Once.</p>", {}, "Novel");
+        QTRY_COMPARE(bookshelf->property("count").toInt(), 3);
+        QTRY_COMPARE(rows(), before + 2);
+        // The bar is as it was without them: the order still at its end.
+        QTest::keyClick(window, Qt::Key_Slash);
+        auto *order = item(window->contentItem(), "shelfOrder");
+        auto *bar = item(window->contentItem(), "shelfFindBar");
+        QTRY_VERIFY(bar->isVisible());
+        backend.setLibraryHidden({"documents"});
+        for (int width : {1300, 1000, 900, 700}) {
+            window->setWidth(width);
+            QTRY_COMPARE(int(bar->width()), width);
+            QVERIFY2(order->mapToItem(bar, QPointF(order->width(), 0)).x() <= bar->width(), qPrintable(QString::number(width)));
+        }
+        window->setWidth(1300);
+        backend.setLibraryHidden({});
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!bar->isVisible());
+
+        // A type is hidden and shown again, as the menu's rows do; the last
+        // one shown stays.
+        toggle("documents");
+        QCOMPARE(backend.libraryHidden(), QStringList({"documents"}));
+        QCOMPARE(shown(), 1);
+        toggle("books");
+        QCOMPARE(types(), QStringList({"books"}));
+        QCOMPARE(shown(), 1);
+        toggle("documents");
+        QCOMPARE(backend.libraryHidden(), QStringList());
+        QCOMPARE(shown(), 3);
+
+        // T shows each type the library holds alone, and round to all.
+        QTest::keyClick(window, Qt::Key_T);
+        QCOMPARE(types(), QStringList({"books"}));
+        QCOMPARE(shown(), 1);
+        QTRY_COMPARE(bookshelf->property("count").toInt(), 1);
+        QTRY_VERIFY(tag->isVisible());
+        QCOMPARE(window->property("showingName").toString(), QString("Books"));
+        QTest::keyClick(window, Qt::Key_T);
+        QCOMPARE(types(), QStringList({"documents"}));
+        QCOMPARE(shown(), 2);
+        // With a filter too, both must hold, and the tag names both.
+        QTest::keyClick(window, Qt::Key_Tab);
+        QCOMPARE(backend.libraryFilter(), QString("reading"));
+        QCOMPARE(shown(), 0);
+        QCOMPARE(window->property("showingName").toString(), QString("Documents · Reading"));
+        QTest::keyClick(window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QCOMPARE(shown(), 2);
+        QTest::keyClick(window, Qt::Key_T);
+        QCOMPARE(backend.libraryHidden(), QStringList());
+        QCOMPARE(shown(), 3);
+        QTRY_VERIFY(!tag->isVisible());
+
+        // A type the library doesn't hold stays hidden through all of it,
+        // and hides nothing here.
+        backend.setLibraryHidden({"comics"});
+        QCOMPARE(shown(), 3);
+        QVERIFY(!window->property("typesHidden").toBool());
+        QTest::keyClick(window, Qt::Key_T);
+        QCOMPARE(backend.libraryHidden(), QStringList({"comics", "documents"}));
+
+        // Every type it holds hidden shows every book, not an empty shelf
+        // with no way out; so does the last of two types going.
+        backend.setLibraryHidden({"books", "documents"});
+        QCOMPARE(shown(), 3);
+        backend.setLibraryHidden({"documents"});
+        QCOMPARE(shown(), 1);
+        backend.forgetPath(books.filePath("novel.epub"));
+        QCOMPARE(shown(), 2);
+        QVERIFY(!window->property("typesHidden").toBool());
+        QTRY_VERIFY(!tag->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void windowShelfShowsMoreOrFewerShelves() {
+        QTemporaryDir dir, books;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        for (int i = 0; i < 120; ++i)
+            writeText(books.filePath(QString("book%1.md").arg(i, 3, 10, QChar('0'))),
+                      QString("# Book %1\nText.\n").arg(i, 3, 10, QChar('0')).toUtf8());
+        backend.setFolders({books.path()});
+        backend.setLibraryView("shelf");
+        backend.setLibrarySort("title");
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("omaread", backend.createPageProvider());
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(900, 700);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        auto *bookshelf = item(window->contentItem(), "bookshelf");
+        QTRY_COMPARE(bookshelf->property("count").toInt(), 120);
+        QTRY_VERIFY(bookshelf->property("lastRow").toInt() > 0);
+        // Each read for its title, so the shelf stands still: a hundred and
+        // twenty of them, which on a busy machine takes more than a moment.
+        QTRY_VERIFY_WITH_TIMEOUT(std::all_of(backend.library().cbegin(), backend.library().cend(), [](const QVariant &book) {
+            return book.toMap().value("title").toString().startsWith("Book ");
+        }), 15000);
+
+        // Where a book stands on the shelf, in the window.
+        const auto centre = [&](int index) {
+            const int was = bookshelf->property("currentIndex").toInt();
+            bookshelf->setProperty("currentIndex", index);
+            QQuickItem *slot = nullptr;
+            QMetaObject::invokeMethod(bookshelf, "currentBook", Q_RETURN_ARG(QQuickItem *, slot));
+            bookshelf->setProperty("currentIndex", was);
+            return slot ? slot->mapToScene(QPointF(slot->width() / 2, slot->height() / 2)).toPoint() : QPoint();
+        };
+
+        // Z steps back until every shelf is in view: the case drawn smaller,
+        // filling the window still, with nowhere left to scroll to.
+        // Its shelves fill the window exactly, however large they're drawn.
+        const auto filled = [&] {
+            return qAbs(bookshelf->width() - window->width()) < 0.01
+                && qAbs(bookshelf->property("perView").toInt() * bookshelf->property("rowHeight").toDouble() - window->height()) < 0.01;
+        };
+        const auto size = [&] { return bookshelf->property("unit").toDouble(); };
+        const QPointF middle(window->width() / 2.0, window->height() / 2.0);
+        QTest::keyClick(window, Qt::Key_Z);
+        QTRY_VERIFY(window->property("overview").toBool());
+        QVERIFY(size() < 1);
+        QTRY_COMPARE(bookshelf->property("lastRow").toInt(), 0);
+        QVERIFY(filled());
+        // A book clicked there is chosen and gone up to, not opened: its
+        // shelf in view, the view resting on a board.
+        QTest::mouseClick(window, Qt::LeftButton, {}, centre(119));
+        QTRY_VERIFY(!window->property("overview").toBool());
+        QCOMPARE(size(), 1.0);
+        QVERIFY(filled());
+        QCOMPARE(bookshelf->property("currentIndex").toInt(), 119);
+        QTRY_VERIFY(bookshelf->property("contentY").toDouble() > 0);
+        const double shelves = bookshelf->property("contentY").toDouble() / bookshelf->property("rowHeight").toDouble();
+        QCOMPARE(shelves, double(qRound(shelves)));
+        QVERIFY(QRectF(0, 0, window->width(), window->height()).contains(centre(119)));
+        QVERIFY(!backend.isOpen());
+        // Escape comes back from it too, and Enter there as a click does.
+        QTest::keyClick(window, Qt::Key_Z);
+        QTRY_VERIFY(window->property("overview").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("overview").toBool());
+        QTest::keyClick(window, Qt::Key_Z);
+        QTRY_VERIFY(window->property("overview").toBool());
+        bookshelf->setProperty("currentIndex", 0);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!window->property("overview").toBool());
+        QTRY_COMPARE(bookshelf->property("contentY").toDouble(), 0.0);
+        QVERIFY(!backend.isOpen());
+        // The window resized from further back, the case fills it still,
+        // every shelf in view.
+        QTest::keyClick(window, Qt::Key_Z);
+        QTRY_VERIFY(window->property("far").toBool());
+        for (const QSize &size : {QSize(1100, 620), QSize(760, 760), QSize(900, 700)}) {
+            window->resize(size);
+            QTRY_COMPARE(window->size(), size);
+            QTRY_VERIFY(filled());
+            QTRY_COMPARE(bookshelf->property("lastRow").toInt(), 0);
+        }
+        // A search that leaves books enough to see up close shows them so,
+        // and Enter opens the one found at once.
+        auto *search = item(window->contentItem(), "shelfSearch");
+        QTest::keyClick(window, Qt::Key_Slash);
+        QTRY_VERIFY(search->hasActiveFocus());
+        for (const QChar c : QString("Book 007"))
+            QTest::keyClick(window, c.toLatin1());
+        QTRY_COMPARE(bookshelf->property("count").toInt(), 1);
+        QVERIFY(!window->property("far").toBool());
+        QCOMPARE(size(), 1.0);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(backend.isOpen());
+        QCOMPARE(backend.property("path").toString(), books.filePath("book007.md"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!backend.isOpen());
+        QVERIFY(!window->property("overview").toBool());
+        bookshelf->setProperty("currentIndex", 0);
+        QMetaObject::invokeMethod(bookshelf, "showNow", Q_ARG(QVariant, 0));
+        QTRY_COMPARE(bookshelf->property("contentY").toDouble(), 0.0);
+
+        // - shows a shelf more at once, the case drawn smaller and filling
+        // the window still, until every shelf is in view; + a shelf fewer,
+        // down to one; 0 as many as stand there at the books' usual size.
+        // Kept, but for the usual, which goes by the window.
+        const auto perView = [&] { return bookshelf->property("perView").toInt(); };
+        QCOMPARE(perView(), 3);
+        QTest::keyClick(window, Qt::Key_Minus);
+        QCOMPARE(backend.shelfHeight(), 175.0);
+        QTRY_COMPARE(perView(), 4);
+        QVERIFY(size() < 1);
+        QVERIFY(filled());
+        QCOMPARE(window->property("toast").toString(), QString("4 shelves"));
+        QTRY_COMPARE(bookshelf->property("lastRow").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Minus);
+        QCOMPARE(backend.shelfHeight(), 175.0);
+        QCOMPARE(window->property("toast").toString(), QString("Every shelf is in view"));
+        QTest::keyClick(window, Qt::Key_Plus);
+        QCOMPARE(backend.shelfHeight(), 0.0);
+        QTRY_COMPARE(perView(), 3);
+        QCOMPARE(size(), 1.0);
+        for (int shelves : {2, 1}) {
+            QTest::keyClick(window, Qt::Key_Plus);
+            QCOMPARE(backend.shelfHeight(), 700.0 / shelves);
+            QTRY_COMPARE(perView(), shelves);
+            QVERIFY(size() > 1);
+            QVERIFY(filled());
+        }
+        QCOMPARE(window->property("toast").toString(), QString("1 shelf"));
+        QTest::keyClick(window, Qt::Key_Plus);
+        QCOMPARE(backend.shelfHeight(), 700.0);
+        // It's the books' size that's kept, not a count: a taller window
+        // shows a shelf more of books as large, and the same window the same.
+        QCOMPARE(perView(), 1);
+        window->resize(900, 1400);
+        QTRY_COMPARE(perView(), 2);
+        QVERIFY(filled());
+        QCOMPARE(backend.shelfHeight(), 700.0);
+        window->resize(900, 700);
+        QTRY_COMPARE(perView(), 1);
+        QTRY_VERIFY(filled());
+        // From one shelf, Z still shows them all, and goes back to the one.
+        QTest::keyClick(window, Qt::Key_Z);
+        QTRY_VERIFY(window->property("far").toBool());
+        QTRY_COMPARE(bookshelf->property("lastRow").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Z);
+        QTRY_VERIFY(!window->property("far").toBool());
+        QTRY_COMPARE(perView(), 1);
+        QTest::keyClick(window, Qt::Key_0);
+        QCOMPARE(backend.shelfHeight(), 0.0);
+        QTRY_COMPARE(perView(), 3);
+        QCOMPARE(size(), 1.0);
+        QTRY_COMPARE(bookshelf->property("contentY").toDouble(), 0.0);
+
+        // With pages set to turn, the books go to their new places and sizes
+        // each on its own rather than all at once, and end where they would
+        // have. Ctrl and the wheel step it too.
+        const QString turn = backend.transition();
+        backend.setTransition("fade");
+        const auto still = [&] { return !bookshelf->property("moving").toBool(); };
+        QTest::keyClick(window, Qt::Key_Minus);
+        QTRY_COMPARE(backend.shelfHeight(), 175.0);
+        QVERIFY(!still());
+        QTRY_VERIFY_WITH_TIMEOUT(still(), 3000);
+        {
+            // Each book where its place says, at its size, once landed.
+            QQuickItem *slot = nullptr;
+            QMetaObject::invokeMethod(bookshelf, "currentBook", Q_RETURN_ARG(QQuickItem *, slot));
+            QVERIFY(slot);
+            const QVariantMap place = slot->property("place").toMap();
+            QTRY_COMPARE(slot->height(), slot->property("place").toMap().value("h").toDouble());
+            QCOMPARE(slot->width(), slot->property("place").toMap().value("span").toDouble());
+            QTRY_VERIFY(!bookshelf->property("landing").toBool());
+        }
+        QTRY_COMPARE(perView(), 4);
+        QVERIFY(filled());
+        QWheelEvent nearer(middle, window->mapToGlobal(middle), QPoint(), QPoint(0, 120), Qt::NoButton,
+                           Qt::ControlModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(window, &nearer);
+        QTRY_COMPARE(backend.shelfHeight(), 0.0);
+        QTRY_VERIFY(still());
+        QCOMPARE(size(), 1.0);
+        QCOMPARE(bookshelf->property("contentY").toDouble(), 0.0);
+        QTest::keyClick(window, Qt::Key_Z);
+        QTRY_VERIFY(window->property("far").toBool());
+        QTRY_VERIFY(still());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("overview").toBool());
+        QTRY_VERIFY(still());
+        QTRY_COMPARE(bookshelf->property("contentY").toDouble(), 0.0);
+        {
+            // Asked again part way, it goes on from where it is: a shelf no
+            // taller or shorter for the asking, and the books as they end.
+            const auto row = [&] { return bookshelf->property("rowHeight").toDouble(); };
+            const double usual = row();
+            // Caught part way, which a busy machine can miss: then again.
+            double partWay = 0;
+            for (int attempt = 0; attempt < 8 && partWay == 0; ++attempt) {
+                QTest::keyClick(window, Qt::Key_Minus);
+                while (!still() && row() >= usual * 0.95)
+                    QTest::qWait(1);
+                if (!still() && row() > usual * 0.8) {
+                    partWay = row();
+                    break;
+                }
+                QTRY_VERIFY(still());
+                QTest::keyClick(window, Qt::Key_0);
+                QTRY_COMPARE(backend.shelfHeight(), 0.0);
+                QTRY_VERIFY(still());
+                QTRY_COMPARE(row(), usual);
+            }
+            QVERIFY(partWay > 0);
+            QTest::keyClick(window, Qt::Key_Plus);
+            // Not at once as tall as it will be, which is where starting
+            // again from the first height would put it.
+            QVERIFY(still() || row() < usual - 0.5);
+            while (!still()) {
+                QTest::qWait(5);
+                QVERIFY(row() <= usual + 0.01);
+            }
+            QCOMPARE(backend.shelfHeight(), 0.0);
+            QCOMPARE(size(), 1.0);
+            QCOMPARE(row(), usual);
+            QTRY_COMPARE(bookshelf->property("contentY").toDouble(), 0.0);
+            QQuickItem *slot = nullptr;
+            QMetaObject::invokeMethod(bookshelf, "currentBook", Q_RETURN_ARG(QQuickItem *, slot));
+            QVERIFY(slot);
+            QTRY_COMPARE(slot->height(), slot->property("place").toMap().value("h").toDouble());
+            QTRY_VERIFY(!bookshelf->property("landing").toBool());
+        }
+        {
+            // A pinch on a touchpad, as the window gets it: fingers apart
+            // for a shelf fewer, each good part of it, and together for more.
+            QPointingDevice pad("pad", 77, QInputDevice::DeviceType::TouchPad, QPointingDevice::PointerType::Finger,
+                                QInputDevice::Capability::Position | QInputDevice::Capability::PixelScroll, 4, 1);
+            const auto pinch = [&](Qt::NativeGestureType type, double value) {
+                QNativeGestureEvent event(type, &pad, 2, middle, middle, window->mapToGlobal(middle), value, QPointF());
+                QCoreApplication::sendEvent(window, &event);
+                QCoreApplication::processEvents();
+            };
+            QCOMPARE(perView(), 3);
+            pinch(Qt::BeginNativeGesture, 0);
+            for (int i = 0; i < 4; ++i)
+                pinch(Qt::ZoomNativeGesture, 0.1);
+            QTRY_COMPARE(backend.shelfHeight(), 350.0);
+            for (int i = 0; i < 20; ++i)
+                pinch(Qt::ZoomNativeGesture, 0.1);
+            pinch(Qt::EndNativeGesture, 0);
+            QTRY_COMPARE(backend.shelfHeight(), 700.0);
+            QTRY_VERIFY(still());
+            QCOMPARE(perView(), 1);
+            pinch(Qt::BeginNativeGesture, 0);
+            for (int i = 0; i < 3; ++i)
+                pinch(Qt::ZoomNativeGesture, -0.1);
+            pinch(Qt::EndNativeGesture, 0);
+            QTRY_COMPARE(backend.shelfHeight(), 350.0);
+            QTRY_VERIFY(still());
+            QTest::keyClick(window, Qt::Key_0);
+            QTRY_COMPARE(backend.shelfHeight(), 0.0);
+            QTRY_VERIFY(still());
+            QTRY_VERIFY(!bookshelf->property("landing").toBool());
+        }
+        {
+            // A double click from further back goes up to its book and no
+            // more: its second click, with the books on their way under it,
+            // opens none of them.
+            QTest::keyClick(window, Qt::Key_Z);
+            QTRY_VERIFY(window->property("far").toBool());
+            QTRY_VERIFY(still());
+            QQuickItem *slot = nullptr;
+            QMetaObject::invokeMethod(bookshelf, "currentBook", Q_RETURN_ARG(QQuickItem *, slot));
+            QVERIFY(slot);
+            const QPoint on = slot->mapToScene(QPointF(slot->width() / 2, slot->height() / 2)).toPoint();
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, on);
+            QVERIFY(!still());
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, on);
+            QTRY_VERIFY(still());
+            QTest::qWait(1200);
+            QVERIFY(!backend.isOpen());
+            QVERIFY(!window->property("overview").toBool());
+        }
+        backend.setTransition(turn);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void windowShelfWorksByMouseAlone() {
+        QTemporaryDir dir, books;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        for (int i = 0; i < 120; ++i)
+            writeText(books.filePath(QString("book%1.md").arg(i, 3, 10, QChar('0'))),
+                      QString("# Book %1\nText.\n").arg(i, 3, 10, QChar('0')).toUtf8());
+        backend.setFolders({books.path()});
+        backend.setLibraryView("shelf");
+        backend.setLibrarySort("title");
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("omaread", backend.createPageProvider());
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(900, 700);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        auto *bookshelf = item(window->contentItem(), "bookshelf");
+        QTRY_COMPARE(bookshelf->property("count").toInt(), 120);
+        QTRY_VERIFY(bookshelf->property("lastRow").toInt() > 0);
+        // Each read for its title, so the shelf stands still: a hundred and
+        // twenty of them, which on a busy machine takes more than a moment.
+        QTRY_VERIFY_WITH_TIMEOUT(std::all_of(backend.library().cbegin(), backend.library().cend(), [](const QVariant &book) {
+            return book.toMap().value("title").toString().startsWith("Book ");
+        }), 15000);
+
+        // Where a book stands on the shelf, in the window.
+        const auto centre = [&](int index) {
+            const int was = bookshelf->property("currentIndex").toInt();
+            bookshelf->setProperty("currentIndex", index);
+            QQuickItem *slot = nullptr;
+            QMetaObject::invokeMethod(bookshelf, "currentBook", Q_RETURN_ARG(QQuickItem *, slot));
+            bookshelf->setProperty("currentIndex", was);
+            return slot ? slot->mapToScene(QPointF(slot->width() / 2, slot->height() / 2)).toPoint() : QPoint();
+        };
+
+        // Held, a book comes out to be looked at, chosen, and goes back when
+        // let go, unopened.
+        const QPoint third = centre(2);
+        QTest::mousePress(window, Qt::LeftButton, {}, third);
+        QTRY_COMPARE(bookshelf->property("peeking").toInt(), 2);
+        QCOMPARE(bookshelf->property("currentIndex").toInt(), 2);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, third);
+        QTRY_COMPARE(bookshelf->property("peeking").toInt(), -1);
+        QVERIFY(!backend.isOpen());
+
+        // The wheel moves a shelf a notch, and back.
+        const QPointF middle(window->width() / 2.0, window->height() / 2.0);
+        QWheelEvent down(middle, window->mapToGlobal(middle), QPoint(), QPoint(0, -120), Qt::NoButton,
+                         Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(window, &down);
+        const double rowHeight = bookshelf->property("rowHeight").toDouble();
+        QTRY_COMPARE(bookshelf->property("contentY").toDouble(), rowHeight);
+        QWheelEvent up(middle, window->mapToGlobal(middle), QPoint(), QPoint(0, 120), Qt::NoButton,
+                       Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(window, &up);
+        QTRY_COMPARE(bookshelf->property("contentY").toDouble(), 0.0);
+
+        // A right click on a book chooses it and shows its menu, which does
+        // what its keys do: here, marks it finished.
+        auto *menu = window->findChild<QObject *>("shelfMenu");
+        QVERIFY(menu);
+        QTest::mouseClick(window, Qt::RightButton, {}, centre(3));
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QCOMPARE(bookshelf->property("currentIndex").toInt(), 3);
+        QCOMPARE(menu->property("forBook").toBool(), true);
+        QCOMPARE(bookshelf->property("peeking").toInt(), -1);
+        // It opens beside the pointer, not under it: nothing in it is chosen yet.
+        auto *menuItems = menu->property("contentItem").value<QQuickItem *>();
+        QVERIFY(menuItems);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QVERIFY(bookshelf->mapToScene(QPointF(menu->property("x").toDouble(), 0)).x() > centre(3).x());
+        QCOMPARE(menu->property("currentIndex").toInt(), -1);
+        QObject *markFinished = nullptr;
+        for (QObject *child : menu->findChildren<QObject *>())
+            if (child->inherits("QQuickMenuItem") && child->property("text").toString() == "Mark as finished")
+                markFinished = child;
+        QVERIFY(markFinished);
+        QMetaObject::invokeMethod(markFinished, "click");
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        const auto entry = [&](const QString &name) {
+            for (const QVariant &book : backend.library())
+                if (book.toMap().value("path").toString() == books.filePath(name))
+                    return book.toMap();
+            return QVariantMap();
+        };
+        QVERIFY(entry("book003.md").value("finished").toBool());
+        QVERIFY(!backend.isOpen());
+
+        // On the wall past the last book in view, the shelf's own menu alone.
+        const QPoint wall(window->width() - 6, 6);
+        QTest::mouseClick(window, Qt::RightButton, {}, wall);
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QCOMPARE(menu->property("forBook").toBool(), false);
+        // With no room to the pointer's right, it opens to its left.
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QVERIFY(menuItems->mapToScene(QPointF(menuItems->width(), 0)).x() < wall.x());
+        QMetaObject::invokeMethod(menu, "close");
+        QTRY_VERIFY(!menu->property("visible").toBool());
+
+        // A click opens the book clicked.
+        QTest::mouseClick(window, Qt::LeftButton, {}, centre(4));
+        QTRY_VERIFY(backend.isOpen());
+        QCOMPARE(backend.property("path").toString(), books.filePath("book004.md"));
+        // The way back is on the page, at its top: a click on it closes the book.
+        auto *back = qobject_cast<QQuickItem *>(window->findChild<QObject *>("backToLibrary"));
+        QVERIFY(back);
+        QTRY_VERIFY(back->isVisible());
+        QVERIFY(back->mapToScene(QPointF(0, 0)).y() < window->height() / 4);
+        QTest::mouseClick(window, Qt::LeftButton, {}, back->mapToScene(QPointF(back->width() / 2, back->height() / 2)).toPoint());
+        QTRY_VERIFY(!backend.isOpen());
+        QTRY_VERIFY(!back->isVisible());
+        // And the mouse's back button does the same.
+        QTest::mouseClick(window, Qt::LeftButton, {}, centre(4));
+        QTRY_VERIFY(backend.isOpen());
+        QTest::mouseClick(window, Qt::BackButton, {}, QPoint(window->width() / 2, window->height() / 2));
+        QTRY_VERIFY(!backend.isOpen());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void windowCoversAndListHaveTheMenuToo() {
+        QTemporaryDir dir, books;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        for (int i = 0; i < 6; ++i)
+            writeText(books.filePath(QString("book%1.md").arg(i)), QString("# Book %1\nText.\n").arg(i).toUtf8());
+        backend.setFolders({books.path()});
+        backend.setLibraryView("grid");
+        backend.setLibrarySort("title");
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("omaread", backend.createPageProvider());
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(900, 700);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        auto *menu = window->findChild<QObject *>("shelfMenu");
+        QVERIFY(menu);
+
+        // A right click on a book in either view chooses it and asks its menu;
+        // one past the books asks the library's.
+        for (const char *name : {"grid", "list"}) {
+            backend.setLibraryView(name);
+            auto *view = qobject_cast<QQuickItem *>(window->findChild<QObject *>(QString(name) == "grid" ? "shelf" : "shelfList"));
+            QVERIFY2(view, name);
+            QTRY_COMPARE(view->property("count").toInt(), 6);
+            QQuickItem *second = nullptr;
+            QMetaObject::invokeMethod(view, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, second), Q_ARG(int, 1));
+            QVERIFY2(second, name);
+            QTest::mouseClick(window, Qt::RightButton, {}, second->mapToScene(QPointF(second->width() / 2, second->height() / 2)).toPoint());
+            QTRY_VERIFY2(menu->property("visible").toBool(), name);
+            QCOMPARE(view->property("currentIndex").toInt(), 1);
+            QVERIFY2(menu->property("forBook").toBool(), name);
+            QVERIFY(!backend.isOpen());
+            QMetaObject::invokeMethod(menu, "close");
+            QTRY_VERIFY(!menu->property("visible").toBool());
+            QTest::mouseClick(window, Qt::RightButton, {}, view->mapToScene(QPointF(view->width() - 4, view->height() - 4)).toPoint());
+            QTRY_VERIFY2(menu->property("visible").toBool(), name);
+            QVERIFY2(!menu->property("forBook").toBool(), name);
+            QMetaObject::invokeMethod(menu, "close");
+            QTRY_VERIFY(!menu->property("visible").toBool());
+            // A double click opens the book clicked, and Escape puts it back.
+            QQuickItem *third = nullptr;
+            QMetaObject::invokeMethod(view, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, third), Q_ARG(int, 2));
+            QVERIFY2(third, name);
+            const QString wanted = window->property("shelf").toList()[2].toMap().value("path").toString();
+            QTest::mouseDClick(window, Qt::LeftButton, {}, third->mapToScene(QPointF(third->width() / 2, third->height() / 2)).toPoint());
+            QTRY_VERIFY2(backend.isOpen(), name);
+            QCOMPARE(backend.path(), wanted);
+            QTRY_VERIFY(!window->findChild<QObject *>("opening")->property("running").toBool());
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(window->property("browsing").toBool());
+            QTRY_VERIFY(!window->findChild<QObject *>("opening")->property("running").toBool());
+        }
+
+        // A search that matches nothing says so, in the words searched for.
+        QTest::keyClick(window, Qt::Key_Slash);
+        typeInto(window, "zzz");
+        QTRY_COMPARE(window->property("shelf").toList().size(), 0);
+        // Through the items as drawn: a view's items aren't all its children.
+        const std::function<bool(QQuickItem *, const QString &)> shownIn = [&](QQuickItem *at, const QString &text) {
+            if (!at->isVisible())
+                return false;
+            if (at->property("text").toString() == text)
+                return true;
+            for (QQuickItem *child : at->childItems())
+                if (shownIn(child, text))
+                    return true;
+            return false;
+        };
+        const auto shown = [&](const QString &text) { return shownIn(window->contentItem(), text); };
+        QTRY_VERIFY(shown(QString::fromUtf8("No books match \u201czzz\u201d.")));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(window->property("shelf").toList().size(), 6);
+
+        // A file dropped on the window opens.
+        QTemporaryDir elsewhere;
+        const QString dropped = writeText(elsewhere.filePath("dropped.md"), "# Dropped\nText.\n");
+        QMimeData data;
+        data.setUrls({QUrl::fromLocalFile(dropped)});
+        const QPointF middle(window->width() / 2, window->height() / 2);
+        QDragEnterEvent enter(middle, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(window, &enter);
+        QDropEvent drop(middle, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(window, &drop);
+        QTRY_VERIFY(backend.isOpen());
+        QCOMPARE(backend.title(), QString("Dropped"));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void windowFollowsATouchpad() {
+        // A touchpad's two-finger swipe, as Qt on Wayland sends it: a begin,
+        // many small steps (a few pixels each with Omarchy's scroll factor),
+        // and an end when the fingers lift. Every view moves a whole row for
+        // an ordinary swipe, and for a mouse's notch, never freely.
+        QTemporaryDir dir, books;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        // Enough that even the narrow spines fill more shelves than show.
+        for (int i = 0; i < 160; ++i)
+            writeText(books.filePath(QString("book%1.md").arg(i, 3, 10, QChar('0'))), QString("# Book %1\nText.\n").arg(i).toUtf8());
+        backend.setFolders({books.path()});
+        backend.setLibraryView("grid");
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("omaread", backend.createPageProvider());
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(1176, 625);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+
+        const QList<QPair<QString, QString>> views{{"grid", "shelf"}, {"list", "shelfList"}, {"shelf", "bookshelf"}};
+        for (const auto &[kind, name] : views) {
+            backend.setLibraryView(kind);
+            auto *view = item(window->contentItem(), name);
+            QVERIFY2(view, qPrintable(name));
+            QTRY_VERIFY(view->isVisible());
+            QTRY_VERIFY(view->property("count").toInt() == 160);
+            const auto top = [&] { return view->property("contentY").toDouble() - view->property("originY").toDouble(); };
+            const auto still = [&] { return !view->property("moving").toBool() && !view->property("flicking").toBool(); };
+            QTRY_VERIFY(still());
+            // A row's height, read when wanted: the view lays out again as it's shown.
+            const auto row = [&] {
+                return kind == "grid" ? view->property("cellHeight").toDouble()
+                     : kind == "list" ? view->property("rowStep").toDouble()
+                                      : view->property("rowHeight").toDouble();
+            };
+            QTest::qWait(200);
+            const double start = top();
+            const auto rowsDown = [&] { return (top() - start) / row(); };
+            const QPointF at = view->mapToScene(QPointF(view->width() / 2, view->height() / 2));
+            // An ordinary swipe down, a hundred pixels or so: one row.
+            swipe(window, at, 30, -3);
+            QTRY_COMPARE_WITH_TIMEOUT(rowsDown(), 1.0, 2000);
+            QTest::qWait(400);
+            QCOMPARE(rowsDown(), 1.0);
+            // A mouse's notch, which on Wayland comes from a "touchpad" too: a row.
+            sendScroll(window, at, 15, 120, Qt::NoScrollPhase);
+            QTRY_COMPARE_WITH_TIMEOUT(rowsDown(), 0.0, 2000);
+            // A long swipe: more than one.
+            swipe(window, at, 110, -3);
+            QTest::qWait(400);
+            const double far = rowsDown();
+            QVERIFY2(far >= 2.0 && std::fmod(far + 0.001, 1.0) < 0.01, qPrintable(QString("%1: %2").arg(kind).arg(far)));
+            // And a swipe back up: a row.
+            swipe(window, at, 30, 3);
+            QTRY_COMPARE_WITH_TIMEOUT(rowsDown(), far - 1, 2000);
+            QTest::qWait(400);
+            QCOMPARE(rowsDown(), far - 1);
+        }
+    }
+
+    void windowScrollsCoversByWholeRows() {
+        QTemporaryDir dir, books;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        for (int i = 0; i < 40; ++i)
+            writeText(books.filePath(QString("book%1.md").arg(i, 2, 10, QChar('0'))), QString("# Book %1\nText.\n").arg(i).toUtf8());
+        backend.setFolders({books.path()});
+        backend.setLibraryView("grid");
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("omaread", backend.createPageProvider());
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(900, 700);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+
+        for (const char *name : {"shelf", "shelfList"}) {
+            auto *view = item(window->contentItem(), name);
+            QTRY_VERIFY(view->isVisible());
+            QTRY_COMPARE(view->property("count").toInt(), 40);
+            const double step = QString(name) == "shelf" ? view->property("cellHeight").toDouble()
+                                                         : view->property("rowStep").toDouble();
+            const auto whole = [&] {
+                const double top = view->property("contentY").toDouble() - view->property("originY").toDouble();
+                return std::fmod(top + 0.5, step) < 1.0;
+            };
+            // By the keys, down a row at a time and on to the last.
+            for (int i = 0; i < 40; ++i) {
+                QTest::keyClick(window, Qt::Key_Down);
+                QVERIFY2(whole(), qPrintable(QString("%1 after %2 down").arg(name).arg(i + 1)));
+            }
+            QVERIFY(view->property("contentY").toDouble() > 0);
+            // By the wheel, settling on a row.
+            const QPointF at = view->mapToScene(QPointF(view->width() / 2, view->height() / 2));
+            QWheelEvent wheel(at, window->mapToGlobal(at), QPoint(), QPoint(0, 90), Qt::NoButton, Qt::NoModifier,
+                              Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(window, &wheel);
+            QTRY_VERIFY2(whole() && !view->property("moving").toBool(), name);
+            backend.setLibraryView("list");
+        }
     }
 
     void windowReadsFromTheKeyboard() {
@@ -2027,6 +4207,11 @@ private slots:
         Theme theme(dir.path());
         FakePicker picker;
         Backend backend(dir.path() + "/state", &picker);
+        // A new library opens on the shelf, in the order books were last read.
+        QCOMPARE(backend.libraryView(), QString("shelf"));
+        QCOMPARE(backend.librarySort(), QString("recent"));
+        // This walk starts in the grid of covers, and goes round the views from there.
+        backend.setLibraryView("grid");
 
         QQmlApplicationEngine engine;
         QStringList warnings;
@@ -2065,16 +4250,22 @@ private slots:
         QVERIFY(where);
         // The footer tells the time left in the chapter at 250 words a minute,
         // and P steps through the rest, ending back where it started.
-        QCOMPARE(where->property("text").toString(), QString("10 min left in chapter"));
+        QCOMPARE(where->property("place").toString(), QString("10 min left in chapter"));
         // The chapter isn't named when it only repeats the book's title.
         QCOMPARE(item(window->contentItem(), "chapter")->property("text").toString(), QString());
         QTRY_VERIFY(backend.pageCount() > 0);
-        const QStringList shown = {"10 min left in book", "Page 1 of " + QString::number(backend.pageCount()), "0%", "",
+        const QStringList shown = {"10 min left in book", "Page 1 of " + QString::number(backend.pageCount()), "0%",
                                    "10 min left in chapter"};
         for (const QString &text : shown) {
             QTest::keyClick(window, Qt::Key_P);
-            QCOMPARE(where->property("text").toString(), text);
+            QCOMPARE(where->property("place").toString(), text);
         }
+
+        // The page's text stands as far from the top as from the footer:
+        // what a page of whole lines leaves over is shared above and below.
+        auto *text = item(window->contentItem(), "prose");
+        QTRY_VERIFY(window->property("pageBalance").toDouble() > 0);
+        QCOMPARE(text->y(), 40 + window->property("pageBalance").toDouble());
 
         // Space pages down a screen within the chapter, then on to the next.
         auto *view = item(window->contentItem(), "view");
@@ -2090,79 +4281,70 @@ private slots:
         QTest::keyClick(window, Qt::Key_Home);
         QCOMPARE(backend.section(), 0);
 
-        // The contents choose a chapter with Down and Enter.
+        // T opens the contents in a dialog over the page, which stays put;
+        // Down and Enter choose a chapter and close it.
         auto *contents = window->findChild<QObject *>("contents");
         auto *column = item(window->contentItem(), "prose");
         const double columnWidth = column->width(), columnX = column->x();
         QTest::keyClick(window, Qt::Key_T);
         QTRY_VERIFY(contents->property("opened").toBool());
-        QVERIFY(backend.sidebar());
+        QCOMPARE(column->x(), columnX);
+        // Home and End move in the list, not the book.
+        auto *chapters = window->findChild<QObject *>("chapters");
+        QTest::keyClick(window, Qt::Key_End);
+        QCOMPARE(backend.section(), 0);
+        QCOMPARE(chapters->property("currentIndex").toInt(), chapters->property("count").toInt() - 1);
+        QTest::keyClick(window, Qt::Key_Home);
+        QCOMPARE(chapters->property("currentIndex").toInt(), 0);
+        // The page's keys wait while it's open.
+        const double scale = backend.textScale();
+        QTest::keyClick(window, Qt::Key_Plus);
+        QCOMPARE(backend.textScale(), scale);
+        QVERIFY(contents->property("visible").toBool());
         QTest::keyClick(window, Qt::Key_Down);
         QTest::keyClick(window, Qt::Key_Down);
         QTest::keyClick(window, Qt::Key_Return);
         QCOMPARE(backend.section(), 2);
-        // The sidebar takes the window's side without narrowing the text,
-        // which moves over when there's room for it.
+        QTRY_VERIFY(!contents->property("visible").toBool());
         QCOMPARE(column->width(), columnWidth);
-        const double side = contents->property("width").toDouble();
-        if (window->width() - side >= columnWidth + 32)
-            QTRY_VERIFY(column->x() >= side);
-        else
-            QTRY_VERIFY(column->x() >= columnX);
-        // The notebook opens at the other side, the text between the two,
-        // and the keys go to it; closing it gives them back to the contents.
+        QTRY_COMPARE(column->x(), columnX);
+        // One dialog at a time: T waits while the notebook is open.
         auto *notebook = window->findChild<QObject *>("notebook");
-        const int wide = window->width();
-        const int panes = contents->property("width").toInt() * 2;
-        window->setWidth(panes + 900);
-        QTRY_VERIFY(window->property("roomForBoth").toBool());
-        const double betweenWidth = column->width();
         QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier);
         QTRY_VERIFY(notebook->property("opened").toBool());
-        QVERIFY(contents->property("visible").toBool());
-        QVERIFY(backend.notebookShown());
-        QCOMPARE(column->width(), betweenWidth);
-        QTRY_VERIFY(column->x() >= panes / 2);
-        QVERIFY(column->x() + betweenWidth <= window->width() - panes / 2);
+        QTest::keyClick(window, Qt::Key_T);
+        QVERIFY(!contents->property("visible").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!notebook->property("visible").toBool());
-        QVERIFY(!backend.notebookShown());
-        QVERIFY(contents->property("visible").toBool());
-        // A window too narrow for both: opening one closes the other, which
-        // comes back when it widens, the keys staying where they were.
-        window->setWidth(panes + int(betweenWidth) - 40);
-        QTRY_VERIFY(!window->property("roomForBoth").toBool());
-        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier);
-        QTRY_VERIFY(notebook->property("opened").toBool());
-        QTRY_VERIFY(!contents->property("visible").toBool());
-        QVERIFY(backend.sidebar());
-        window->setWidth(panes + 900);
+        QCOMPARE(column->x(), columnX);
+        // The chapter's name, at the start of the footer, opens it by mouse,
+        // and a click outside closes it.
+        auto *chapter = item(window->contentItem(), "chapter");
+        QVERIFY(chapter);
+        QVERIFY(!chapter->property("text").toString().isEmpty());
+        const auto onChapter = [&] { return chapter->mapToScene(QPointF(chapter->width() / 2, chapter->height() / 2)).toPoint(); };
+        // It starts the footer's line, as far in as the time left ends it.
+        auto *corner = item(window->contentItem(), "where");
+        const auto aligned = [&] {
+            auto *bar = chapter->parentItem();
+            const double start = chapter->mapToItem(bar, QPointF(0, 0)).x();
+            const double end = bar->width() - corner->mapToItem(bar, QPointF(corner->width(), 0)).x();
+            return std::abs(start) <= 1 && std::abs(end) <= 1;
+        };
+        QTRY_VERIFY(aligned());
+        QTest::mouseClick(window, Qt::LeftButton, {}, onChapter());
         QTRY_VERIFY(contents->property("opened").toBool());
-        QVERIFY(notebook->property("visible").toBool());
-        QTest::keyClick(window, Qt::Key_Escape);
-        QTRY_VERIFY(!notebook->property("visible").toBool());
-        window->setWidth(wide);
-        // The book's title, at the footer's same side, closes and opens it by mouse.
-        auto *title = item(window->contentItem(), "footerTitle");
-        QVERIFY(title);
-        const QPoint onTitle = title->mapToScene(QPointF(10, title->height() / 2)).toPoint();
-        QTest::mouseClick(window, Qt::LeftButton, {}, onTitle);
+        QTRY_VERIFY(aligned());
+        QTest::mouseClick(window, Qt::LeftButton, {}, onChapter());
         QTRY_VERIFY(!contents->property("visible").toBool());
-        QTest::mouseClick(window, Qt::LeftButton, {}, item(window->contentItem(), "footerTitle")
-                                                          ->mapToScene(QPointF(10, title->height() / 2)).toPoint());
-        QTRY_VERIFY(contents->property("opened").toBool());
-        // Escape closes it, gives the page its keys back, and is remembered.
-        QTest::keyClick(window, Qt::Key_Escape);
-        QTRY_VERIFY(!contents->property("visible").toBool());
-        QVERIFY(!backend.sidebar());
-        // A window too narrow for the column beside the pane wraps the text
-        // into the gap, instead of clipping the line off the window.
-        window->setWidth(560);
+        // T puts it away as it brought it.
         QTest::keyClick(window, Qt::Key_T);
         QTRY_VERIFY(contents->property("opened").toBool());
-        QTRY_VERIFY(column->x() + 1 >= contents->property("width").toDouble());
-        QTRY_VERIFY(column->x() + column->width() <= window->width());
-        window->setWidth(wide);
+        QTest::keyClick(window, Qt::Key_T);
+        QTRY_VERIFY(!contents->property("visible").toBool());
+        // Opened again, Escape puts it away and gives the page its keys back.
+        QTest::keyClick(window, Qt::Key_T);
+        QTRY_VERIFY(contents->property("opened").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!contents->property("visible").toBool());
         QTest::keyClick(window, Qt::Key_BracketLeft);
@@ -2234,15 +4416,53 @@ private slots:
         QTRY_COMPARE(backend.hitCount(), 1);
         QCOMPARE(backend.section(), 2);
         QTRY_COMPARE(prose->property("selectedText").toString(), QString("Shorter"));
+        // Escape puts the bar away and keeps the match, for N to come back
+        // to; Escape again forgets it, and the book stays open.
         QTest::keyClick(window, Qt::Key_Escape);
         QVERIFY(!findField->hasActiveFocus());
         QCOMPARE(backend.hitCount(), 1);
+        QTRY_COMPARE(prose->property("selectedText").toString(), QString());
+        QTest::keyClick(window, Qt::Key_N);
+        QTRY_COMPARE(prose->property("selectedText").toString(), QString("Shorter"));
+        QCOMPARE(findField->property("text").toString(), QString("shorter"));
+        // Settings opened and closed leave the keys with the page, not the hidden field.
+        QTest::keyClick(window, Qt::Key_S);
+        QTRY_VERIFY(window->property("busy").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
-        QCOMPARE(backend.hitCount(), 0);
+        QTRY_VERIFY(window->property("reading").toBool());
+        QVERIFY(!findField->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(backend.hitCount(), 0);
+        QVERIFY(backend.isOpen());
+        // With several matches, N and Shift+N step through them from the page.
+        QTest::keyClick(window, Qt::Key_Slash);
+        QTRY_VERIFY(findField->hasActiveFocus());
+        typeInto(window, "line");
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(backend.hitCount() >= 3);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(window->property("reading").toBool());
+        const int first = backend.hitIndex();
+        QTest::keyClick(window, Qt::Key_N);
+        QTRY_COMPARE(backend.hitIndex(), first + 1);
+        QVERIFY(window->property("reading").toBool());
+        QTest::keyClick(window, Qt::Key_N);
+        QTRY_COMPARE(backend.hitIndex(), first + 2);
+        QVERIFY(window->property("reading").toBool());
+        QTest::keyClick(window, Qt::Key_N, Qt::ShiftModifier);
+        QTRY_COMPARE(backend.hitIndex(), first + 1);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(backend.hitCount(), 0);
+        QVERIFY(backend.isOpen());
+        backend.goTo(2);
+        QTRY_COMPARE(backend.section(), 2);
+        QTRY_VERIFY(window->property("reading").toBool());
         prose->setProperty("cursorPosition", 0);
         QMetaObject::invokeMethod(prose, "select", Q_ARG(int, 0), Q_ARG(int, 5));
         QTest::keySequence(window, QKeySequence::Copy);
         QCOMPARE(QGuiApplication::clipboard()->text(), QString("Third"));
+        // The word that it was copied sits in the footer, where the place was.
+        QCOMPARE(where->property("text").toString(), QString("Copied"));
 
         // A PDF turns its pages with the arrows.
         backend.openFile(writePdf(files.path(), 3));
@@ -2251,7 +4471,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_Right);
         QCOMPARE(backend.section(), 1);
         // A PDF has no words to time, so it shows its pages.
-        QCOMPARE(where->property("text").toString(), QString("Page 2 of 3"));
+        QCOMPARE(where->property("place").toString(), QString("Page 2 of 3"));
         QTest::keyClick(window, Qt::Key_I);
         QVERIFY(backend.tintPages());
         QTest::keyClick(window, Qt::Key_I);
@@ -2259,7 +4479,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_D);
         QVERIFY(backend.spread());
         QTRY_COMPARE(item(window->contentItem(), "spread")->childItems().size(), 3);
-        QCOMPARE(where->property("text").toString(), QString("Pages 2–3 of 3"));
+        QCOMPARE(where->property("place").toString(), QString("Pages 2–3 of 3"));
         QTest::keyClick(window, Qt::Key_Left);
         QCOMPARE(backend.section(), 0);
         QTest::keyClick(window, Qt::Key_D);
@@ -2294,23 +4514,158 @@ private slots:
         QTest::keyClick(window, Qt::Key_Right);
         QTest::keyClick(window, Qt::Key_Right);
         QCOMPARE(shelf->property("currentIndex").toInt(), 2);
+        // M marks the book finished, or not, and says which it now is.
+        const auto finishedNow = [&] {
+            const QString path = window->property("shelf").toList()[2].toMap().value("path").toString();
+            for (const QVariant &book : backend.library())
+                if (book.toMap().value("path").toString() == path)
+                    return book.toMap().value("finished").toBool();
+            return false;
+        };
+        for (int i = 0; i < 2; ++i) {
+            QTest::keyClick(window, Qt::Key_M);
+            QCOMPARE(window->property("toast").toString(), QString(finishedNow() ? "Finished" : "Not finished"));
+        }
         // V shows a list, S another order, Tab other books, / a search.
+        QTest::keyClick(window, Qt::Key_V);
+        QCOMPARE(backend.libraryView(), QString("list"));
+        // V again stands the books on a shelf, where the arrows go along it.
+        QTest::keyClick(window, Qt::Key_V);
+        QCOMPARE(backend.libraryView(), QString("shelf"));
+        // L changes how the spines look, printed round the spine first, and round.
+        QCOMPARE(backend.spineStyle(), QString("printed"));
+        for (const char *style : {"cover", "wash", "cloth", "printed"}) {
+            QTest::keyClick(window, Qt::Key_L);
+            QCOMPARE(backend.spineStyle(), QString(style));
+        }
+        auto *bookshelf = item(window->contentItem(), "bookshelf");
+        QTRY_VERIFY(bookshelf->isVisible());
+        QCOMPARE(bookshelf->property("count").toInt(), 3);
+        QTest::keyClick(window, Qt::Key_Right);
+        QCOMPARE(bookshelf->property("currentIndex").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Left);
+        QCOMPARE(bookshelf->property("currentIndex").toInt(), 0);
+        // Space held takes the chosen book out to look at; let go, it goes back.
+        QCOMPARE(bookshelf->property("peeking").toInt(), -1);
+        QTest::keyPress(window, Qt::Key_Space);
+        QCOMPARE(bookshelf->property("peeking").toInt(), 0);
+        QTest::keyRelease(window, Qt::Key_Space);
+        QCOMPARE(bookshelf->property("peeking").toInt(), -1);
+        auto *opening = item(window->contentItem(), "opening");
+        // So does the mouse, held on a book, and the held press opens nothing.
+        {
+            QQuickItem *held = nullptr;
+            QMetaObject::invokeMethod(bookshelf, "currentBook", Q_RETURN_ARG(QQuickItem *, held));
+            QVERIFY(held);
+            const QPoint at = held->mapToScene(QPointF(held->width() / 2, held->height() / 2)).toPoint();
+            QTest::mousePress(window, Qt::LeftButton, {}, at);
+            QTRY_COMPARE(bookshelf->property("peeking").toInt(), 0);
+            QTest::mouseRelease(window, Qt::LeftButton, {}, at);
+            QCOMPARE(bookshelf->property("peeking").toInt(), -1);
+            QVERIFY(!backend.isOpen());
+            // One click takes it down and opens it.
+            backend.setTransition("slide");
+            QTest::mouseClick(window, Qt::LeftButton, {}, at);
+            QTRY_VERIFY(opening->property("running").toBool());
+            QTRY_VERIFY_WITH_TIMEOUT(!opening->property("running").toBool(), 5000);
+            QTRY_VERIFY(backend.isOpen() || window->findChild<QObject *>("passwordDialog")->property("visible").toBool());
+            backend.setTransition("none");
+            if (!backend.isOpen()) {
+                QTest::keyClick(window, Qt::Key_Escape);
+                QTRY_VERIFY(!window->findChild<QObject *>("passwordDialog")->property("visible").toBool());
+            } else {
+                QTest::keyClick(window, Qt::Key_Escape);
+                QTRY_VERIFY(!backend.isOpen());
+            }
+        }
+        // With pages that move, Enter takes a book down and opens it: one
+        // that asks no password.
+        const QVariantList onShelf = bookshelf->property("model").toList();
+        for (int i = 0; i < onShelf.size() && onShelf.at(i).toMap().value("kind") != "markdown"; ++i)
+            QTest::keyClick(window, Qt::Key_Right);
+        backend.setTransition("slide");
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(opening->property("running").toBool());
+        QTRY_VERIFY(backend.isOpen());
+        QTRY_VERIFY_WITH_TIMEOUT(!opening->property("running").toBool(), 5000);
+        QCOMPARE(backend.kind(), QString("markdown"));
+        backend.setTransition("none");
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!backend.isOpen());
+        // V again turns the books' covers to the room, on the same shelf.
+        QTest::keyClick(window, Qt::Key_V);
+        QCOMPARE(backend.libraryView(), QString("display"));
+        QVERIFY(bookshelf->property("faceOut").toBool());
+        // Round to the covers, and on to the list.
+        QTest::keyClick(window, Qt::Key_V);
+        QCOMPARE(backend.libraryView(), QString("grid"));
         QTest::keyClick(window, Qt::Key_V);
         QCOMPARE(backend.libraryView(), QString("list"));
         QTest::keyClick(window, Qt::Key_S);
         QCOMPARE(backend.librarySort(), QString("title"));
         QTest::keyClick(window, Qt::Key_Tab);
         QCOMPARE(backend.libraryFilter(), QString("reading"));
+        // With the bar that holds the filters put away, the title says the
+        // shelf holds only some books.
+        QTRY_VERIFY(item(window->contentItem(), "shelfShowing")->isVisible());
+        QCOMPARE(item(window->contentItem(), "shelfShowing")->property("text").toString(), QString("Reading"));
         // Shift+Tab, as a keyboard sends it.
         QTest::keyClick(window, Qt::Key_Backtab, Qt::ShiftModifier);
         QCOMPARE(backend.libraryFilter(), QString("all"));
-        QTest::keyClick(window, Qt::Key_Slash);
+        // The order's menu lists every order, the one chosen ticked.
+        auto *sortMenu = window->findChild<QObject *>("sortMenu");
+        QVERIFY(sortMenu);
+        QMetaObject::invokeMethod(sortMenu, "open");
+        QTRY_VERIFY(sortMenu->property("opened").toBool());
+        // Four orders, and the rule before the types, hidden with one type.
+        QCOMPARE(sortMenu->property("count").toInt(), 5);
+        QQuickItem *rule = nullptr;
+        QMetaObject::invokeMethod(sortMenu, "itemAt", Q_RETURN_ARG(QQuickItem *, rule), Q_ARG(int, 4));
+        QVERIFY(rule && !rule->isVisible());
+        QQuickItem *byAuthor = nullptr;
+        QMetaObject::invokeMethod(sortMenu, "itemAt", Q_RETURN_ARG(QQuickItem *, byAuthor), Q_ARG(int, 2));
+        QVERIFY(byAuthor);
+        QMetaObject::invokeMethod(byAuthor, "triggered");
+        QCOMPARE(backend.librarySort(), QString("author"));
+        QTRY_VERIFY(!sortMenu->property("visible").toBool());
+        // The library is searched as a book is: / brings a bar up along
+        // the foot, and Escape puts it away again.
         auto *shelfSearch = item(window->contentItem(), "shelfSearch");
+        auto *shelfFindBar = item(window->contentItem(), "shelfFindBar");
+        QVERIFY(!shelfFindBar->isVisible());
+        QTest::keyClick(window, Qt::Key_Slash);
+        QTRY_VERIFY(shelfSearch->hasActiveFocus());
+        QVERIFY(shelfFindBar->isVisible());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!shelfFindBar->isVisible());
+        QTest::keyClick(window, Qt::Key_Slash);
+        QTRY_VERIFY(shelfSearch->hasActiveFocus());
+        // The filters and the order are on the bar: Tab steps through the
+        // filters from the field, and the bar stays up.
+        QVERIFY(!item(window->contentItem(), "shelfShowing")->isVisible());
+        QTest::keyClick(window, Qt::Key_Tab);
+        QCOMPARE(backend.libraryFilter(), QString("reading"));
+        QVERIFY(shelfSearch->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Tab, Qt::ShiftModifier);
+        QCOMPARE(backend.libraryFilter(), QString("all"));
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTest::keyClick(window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QCOMPARE(backend.libraryFilter(), QString("all"));
+        QVERIFY(item(window->contentItem(), "shelfOrder")->isVisible());
+        // Choosing an order keeps the bar up, the words' place ready.
+        QMetaObject::invokeMethod(sortMenu, "open");
+        QTRY_VERIFY(sortMenu->property("opened").toBool());
+        QVERIFY(shelfFindBar->isVisible());
+        QMetaObject::invokeMethod(sortMenu, "close");
+        QTRY_VERIFY(!sortMenu->property("visible").toBool());
+        QVERIFY(shelfFindBar->isVisible());
         QTRY_VERIFY(shelfSearch->hasActiveFocus());
         // Typed into the search, a letter is a letter, not a key's action.
         typeInto(window, "long");
         auto *shelfList = item(window->contentItem(), "shelfList");
         QTRY_COMPARE(shelfList->property("count").toInt(), 1);
+        // The bar says how many books the words find.
+        QCOMPARE(item(window->contentItem(), "shelfFindStatus")->property("text").toString(), QString("1 book"));
         QVERIFY(backend.libraryView() == "list");
         // Enter opens the one found.
         QTest::keyClick(window, Qt::Key_Return);
@@ -2319,6 +4674,11 @@ private slots:
         QCOMPARE(backend.section(), 2);
 
         auto *help = window->findChild<QObject *>("help");
+        QTest::keyClick(window, '?');
+        QTRY_VERIFY(help->property("opened").toBool());
+        // ? puts it away as it brought it.
+        QTest::keyClick(window, '?');
+        QTRY_VERIFY(!help->property("visible").toBool());
         QTest::keyClick(window, '?');
         QTRY_VERIFY(help->property("opened").toBool());
         // A Material popup animates out: `opened` drops at once, `visible` after.

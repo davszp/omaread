@@ -1,6 +1,6 @@
 # Omaread
 
-![Omaread reading Crime and Punishment, with three passages highlighted](docs/screenshot.png)
+![Omaread reading The Brothers Karamazov, with three passages highlighted](docs/screenshot.png)
 
 A book reader for [Omarchy](https://omarchy.org). EPUBs, comics and PDF books, read from the keyboard in your theme's colors, and opened again where you stopped.
 
@@ -10,27 +10,29 @@ Omaread is for reading books from start to finish. It follows the Omarchy theme 
 omaread open book.epub
 ```
 
+There is one Omaread window. Opening another book, from a terminal or a file manager, brings that window forward with the book in it.
+
 ## Reading
 
 An EPUB is set the way the book itself sets it, from its own stylesheet: first-line indents, small capitals, centered headings, scene breaks, epigraphs, and the indented lines of poems. Its colors and typeface are left out, so every book follows the theme and your reading settings: `S` chooses serif or sans, the text size, line spacing, column width, and ragged or justified lines. Title pages drawn in black ink take the theme's text color.
 
-A book is read in pages, as in Kindle: each holds the whole lines that fit between the same margins, and the next begins with the line that didn't. `Space`, the arrow keys, a notch of the mouse wheel or a swipe on the touchpad turns exactly one page, and back from a chapter's first page is the last page of the one before; `A` chooses how pages turn. A footnote opens over the bottom of the page when its number is chosen, so reading never leaves the page.
+A book is read in pages, as in Kindle: each holds the whole lines that fit between the same margins, and the next begins with the line that didn't. `Space`, the arrow keys, a notch of the mouse wheel or a swipe on the touchpad turns exactly one page, and back from a chapter's first page is the last page of the one before; `A`, or Page turn in the reading settings, chooses how pages turn; as on a Kindle, they change at once until one is picked. A footnote opens in a card at its number when the number is chosen, or while the pointer rests on it, so reading never leaves the line.
 
-The footer names the part and chapter, "Part II · V", and tells the time left in the chapter at your own reading pace, which it learns as you read. `P` switches it to the time left in the book, the page, or the percent read. Pages are counted as `Space` turns them, at your window's size and settings, and progress counts only the book's own text, by its words, so title pages and endnotes don't move it.
+Like a printed book's running head, the footer names the part and chapter, "Part II · V", at the start of the line, and tells the time left in the chapter at the end, at your own reading pace, which it learns as you read. `P` switches it to the time left in the book, the page, or the percent read. Pages are counted as `Space` turns them, at your window's size and settings, and progress counts only the book's own text, by its words, so title pages and endnotes don't move it.
 
 ## Finding your way
 
-As in Kindle's desktop app, `T`, or a click on the book's title in the footer, opens the contents in a pane at the window's left, with each chapter's page, and `Ctrl+N` opens the notebook at its right: your bookmarks, highlights and notes together in reading order, filtered by kind with `Tab`. Either or both stay open as you jump from one place to the next, and the text sits between them without changing width, so page numbers stay put. A pane never covers the text: in a window too narrow for both, opening one closes the other, which comes back once the window is wide enough. `G` skims the whole book a page or a chapter at a time, showing each page's first lines, and goes to a page by its number. `/` searches the book for words that begin with what you type, listing each match in the words around it. After any jump, through the contents, a link, a bookmark or a search, `Backspace` goes back to where you were. `Tab` steps through the links and note numbers on the page, for the keyboard.
+`T`, or a click on the chapter's name in the footer, opens the contents over the page, set like a printed book's contents page in the book's own type, with leaders to each chapter's page and, for a chapter named only by its number, the words it begins with. It opens on the chapter being read, with the parts you aren't in folded to one line each; `Enter` goes to the chapter chosen, or opens out a folded part, and `→` and `←` open and fold them. `Ctrl+N` opens the notebook in a dialog of the same kind: your bookmarks, highlights and notes together in reading order, filtered by kind with `Tab`; `Enter` goes to the one chosen, and `Delete` removes it. `G` skims the whole book a page or a chapter at a time, showing each page's first lines, and goes to a page by its number. `/` searches the book for words that begin with what you type, listing each match in the words around it; `Esc` puts the list away and keeps the matches, for `N` and `Shift+N` to go through, until `Esc` again. After any jump, through the contents, a link, a bookmark or a search, `Backspace` goes back to where you were. `Tab` steps through the links and note numbers on the page, for the keyboard.
 
 ## Highlights and notes
 
-Choose words with the mouse, or drag across a PDF's page, to highlight them in one of four colors, write a note on them, copy them, or look them up in a dictionary installed on the computer (`sdcv` or `dictd`). `B` bookmarks the page. The notebook (`Ctrl+N`) lists every bookmark, highlight and note in reading order, and `C` there copies them all as Markdown; `omaread highlights book.epub` prints them, bookmarks included.
+Choose words with the mouse, or drag across a PDF's page, to highlight them in one of four colors, write a note on them, copy them, or look them up in a dictionary installed on the computer (`sdcv` or `dictd`). Resting the pointer on a highlight with a note shows the note, in the same card as a footnote's. `B` bookmarks the page. The notebook (`Ctrl+N`) lists every bookmark, highlight and note in reading order, and `C` there copies them all as Markdown; `omaread highlights book.epub` prints them, bookmarks included.
 
 ## The library
 
-![The library: covers, progress, and the time read this week](docs/library.png)
+![The library: classics standing on a two-shelf bookcase, each spine in its cover's colors](docs/library.png)
 
-The library shows every book you've opened as a cover, with how far you've read, and opens each at the place you stopped. `S` orders it by title, author or progress, `Tab` shows only the books you're reading, haven't started or have finished, `/` searches titles and authors, and `V` switches to a list. A book is marked finished when you reach its end, and `M` marks one by hand. Books you put in `~/Books` join the library by themselves. Beside its name: the time you've read today and this week, and the books finished this year.
+The library stands every book you've opened on a shelf, by its spine, the one you read last first, and opens each at the place you stopped. `S` orders it by title, author or progress, `Tab` shows only the books you're reading, haven't started or have finished, `T` shows only its books, its comics or its documents when it holds more than one of those, and the order's menu shows or hides each, `/` searches titles and authors, and `V` goes round the shelf, the books turned with their covers out, a grid of covers with how far you've read, and a list. `L` changes how the spines look. `-` shows a shelf more at once and `+` a shelf fewer, down to one with its books large, `0` as many as usually stand in the window; it's the books' size that is kept, so a larger window shows more shelves of them, `Ctrl` with the wheel or a pinch do the same, and `Z` steps back until every shelf is in view, where a book chosen, or `Z` again, goes back up to it. A right click on the shelf has all of it in a menu. A book is marked finished when you reach its end, and `M` marks one by hand. Books you put in `~/Books` join the library by themselves. Beside its name: the time you've read today and this week, and the books finished this year.
 
 The library lives in `~/.local/state/omaread/library.json`, and covers are kept small in `~/.cache/omaread/covers`.
 
@@ -66,8 +68,8 @@ omaread skill install               # teach coding agents to use these commands
 
 | Finding your way | |
 | --- | --- |
-| `T` | Contents, in a pane at the left |
-| `Ctrl+N` | Notebook: bookmarks, highlights and notes, in a pane at the right (`Tab` filters) |
+| `T` | Contents |
+| `Ctrl+N` | Notebook: bookmarks, highlights and notes (`Tab` filters) |
 | `G` | Skim the book, or go to a page |
 | `/` `Ctrl+F`, `N` `Shift+N` | Find in the book, and the next or previous match |
 | `Backspace` `Shift+Backspace` | Back to where a jump left, and on again |
@@ -91,18 +93,22 @@ omaread skill install               # teach coding agents to use these commands
 | --- | --- |
 | `O` | Open a book or document, also by dropping it on the window |
 | arrows, `Enter`, `Delete` | Choose a book, open it, or forget it |
-| `S` `Tab` `/` `V` | Order, which books, search, covers or a list |
+| `Ctrl`+`Z` | Put back the book just forgotten |
+| `S` `Tab` `/` `V` | Order, which books, search, shelf, covers or a list |
+| `T` | Books, comics or documents only |
+| `L` | On the shelf: how the spines look |
+| `-` `+` `0` `Z` | On the shelf: a shelf more in view, a shelf fewer, the usual, or every shelf |
 | `M` | Mark a book finished, or not |
 | `Esc` | Back to the library |
 | `?` `Q` | Show the keys, quit |
 
 ## How it reads
 
-- **EPUB**: each chapter is laid out as text, its stylesheet applied by Omaread itself, since Qt's rich text understands little of the CSS books are set with. The table of contents comes from the EPUB 3 nav document, or the EPUB 2 NCX, and the notes from what EPUB 3 marks as footnotes and endnotes.
+- **EPUB**: each chapter is laid out as text, its stylesheet applied by Omaread itself, since Qt's rich text understands little of the CSS books are set with. The table of contents comes from the EPUB 3 nav document, or the EPUB 2 NCX, and the notes from what EPUB 3 marks as footnotes and endnotes. A copy-protected EPUB says that it is, and stays closed.
 - **PDF**: drawn page by page with poppler, as Signed draws them, with its outline, links, and words to search and copy.
 - **Comics**: the images in a ZIP, RAR, 7z or tar archive, in page-number order, and their `ComicInfo.xml`. Panels are found by the gutters between them.
 - **Markdown**: one section for each first- and second-level heading, which make up the table of contents.
-- **Text**: split into sections of about 20,000 characters, always between paragraphs.
+- **Text**: split into sections of about 20,000 characters, always between paragraphs, or between lines where a text has no blank ones.
 
 ## Building
 
@@ -116,7 +122,7 @@ cmake --install build --prefix ~/.local   # put it in the app launcher
 
 ## Translations
 
-The interface is translated into Omarchy's 49 languages, in `src/i18n`. `en.json` lists every string, and the tests check each catalog against it. When strings change, `scripts/i18n-sync.py` and its workflow bring the other languages up to date.
+The interface follows Omarchy's language, with catalogs for its 49 languages in `src/i18n`. Translation is still in progress: the first strings are done in every language, and the rest show in English until they are. `en.json` lists every string, and the tests check each catalog against it. When strings change, `scripts/i18n-sync.py` and its workflow bring the other languages up to date.
 
 ## License
 
