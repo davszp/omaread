@@ -3282,6 +3282,10 @@ private slots:
         QVERIFY(bar);
         QTRY_VERIFY(bar->property("visible").toBool());
         QTRY_VERIFY(!note->property("visible").toBool());
+        // Another book opened meanwhile, as from a terminal, puts the bar away.
+        backend.openFile(files.filePath("story.md"));
+        QTRY_VERIFY(prose->property("text").toString().contains("Story"));
+        QTRY_VERIFY(!bar->property("visible").toBool());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

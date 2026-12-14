@@ -1218,6 +1218,10 @@ ApplicationWindow {
             // A book opened some other way goes back to its shelf up close.
             if (backend.open)
                 win.overview = false
+            // A note's card and the bar over words chosen belong to the book
+            // that was open: another, opened from a terminal, isn't theirs.
+            note.close()
+            selectionBar.close()
             if (!backend.open) {
                 contents.close()
                 notebook.close()

@@ -2102,7 +2102,10 @@ QVariantList Backend::linksIn(QQuickTextDocument *document) const {
         for (auto it = block.begin(); !it.atEnd(); ++it) {
             const QTextFragment fragment = it.fragment();
             const QTextCharFormat format = fragment.charFormat();
-            const QString target = format.isAnchor() ? format.anchorHref() : QString();
+            // By the address: Qt marks only the first fragment of a link split
+            // by its parse as an anchor, and a note's number of three figures
+            // was chosen by its first alone.
+            const QString target = format.anchorHref();
             // One link may run over several fragments, as italics inside it.
             if (!target.isEmpty() && target == href && start >= 0 && fragment.position() == end) {
                 end = fragment.position() + fragment.length();
