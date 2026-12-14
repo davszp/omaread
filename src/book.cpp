@@ -8,10 +8,12 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImageReader>
+#include <QMutex>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStringDecoder>
 #include <QTextDocument>
+#include <QTextDocumentFragment>
 #include <QThread>
 #include <QUrl>
 #include <QXmlStreamReader>
@@ -43,8 +45,10 @@ struct Entry {
     QByteArray data;
 };
 
-// Every regular file in a ZIP, RAR, 7z or tar archive, in archive order.
-bool readArchive(const QString &path, QList<Entry> *entries, Book::Error *error) {
+// Every regular file in a ZIP, RAR, 7z or tar archive, in archive order; or
+// only those wanted, the rest passed over unread.
+bool readArchive(const QString &path, QList<Entry> *entries, Book::Error *error,
+                 const std::function<bool(const QString &)> &wanted = {}) {
     archive *a = archive_read_new();
     archive_read_support_filter_all(a);
     archive_read_support_format_all(a);
@@ -73,6 +77,8 @@ bool readArchive(const QString &path, QList<Entry> *entries, Book::Error *error)
         file.name.replace('\\', '/');
         while (file.name.startsWith('/'))
             file.name.remove(0, 1);
+        if (wanted && !wanted(file.name))
+            continue;
         if (size > 0)
             file.data.reserve(int(std::min<la_int64_t>(size, maxEntrySize)));
         char buffer[1 << 16];
@@ -102,10 +108,39 @@ bool readArchive(const QString &path, QList<Entry> *entries, Book::Error *error)
 
 // HTML's named entities aren't XML's, and an EPUB's XHTML uses them anyway.
 // QXmlStreamReader stops at the first one it doesn't know, so name them by
-// number first. An unknown one becomes a space rather than ending the parse.
+// number first: the common ones from the table below, and the rest of HTML's
+// (ntilde, pound, frac12...) as Qt's own HTML reader knows them. A name that
+// is no entity at all stays as it was written, rather than ending the parse.
+QByteArray namedEntity(const QByteArray &name, const QHash<QByteArray, QByteArray> &common) {
+    if (const auto it = common.constFind(name); it != common.constEnd())
+        return *it;
+    static QMutex mutex;
+    static QHash<QByteArray, QByteArray> known;
+    QMutexLocker lock(&mutex);
+    if (const auto it = known.constFind(name); it != known.constEnd())
+        return *it;
+    const QString written = '&' + QString::fromLatin1(name) + ';';
+    const QString read = QTextDocumentFragment::fromHtml(written).toPlainText();
+    QByteArray numbered;
+    if (!read.isEmpty() && read != written && read.size() <= 2)
+        for (const char32_t point : read.toUcs4())
+            numbered += "&#" + QByteArray::number(uint(point)) + ';';
+    else
+        numbered = "&amp;" + name + ';';
+    known.insert(name, numbered);
+    return numbered;
+}
+
 QByteArray xmlEntities(QByteArray xml) {
     static const QHash<QByteArray, QByteArray> named = {
-#include "htmlentities.inc"
+        {"nbsp", "&#160;"},   {"mdash", "&#8212;"}, {"ndash", "&#8211;"}, {"hellip", "&#8230;"},
+        {"lsquo", "&#8216;"}, {"rsquo", "&#8217;"}, {"ldquo", "&#8220;"}, {"rdquo", "&#8221;"},
+        {"laquo", "&#171;"},  {"raquo", "&#187;"},  {"copy", "&#169;"},   {"reg", "&#174;"},
+        {"trade", "&#8482;"}, {"shy", "&#173;"},    {"middot", "&#183;"}, {"bull", "&#8226;"},
+        {"eacute", "&#233;"}, {"egrave", "&#232;"}, {"agrave", "&#224;"}, {"ccedil", "&#231;"},
+        {"ouml", "&#246;"},   {"uuml", "&#252;"},   {"auml", "&#228;"},   {"szlig", "&#223;"},
+        {"aring", "&#229;"},  {"oslash", "&#248;"}, {"aelig", "&#230;"},  {"thinsp", "&#8201;"},
+        {"ensp", "&#8194;"},  {"emsp", "&#8195;"},  {"zwnj", "&#8204;"},  {"zwj", "&#8205;"},
     };
     static const QByteArrayList builtin = {"amp", "lt", "gt", "quot", "apos"};
     QByteArray out;
@@ -124,7 +159,7 @@ QByteArray xmlEntities(QByteArray xml) {
             ++end;
         const QByteArray name = xml.mid(amp + 1, end - amp - 1);
         if (end < xml.size() && xml[end] == ';' && !name.isEmpty() && !builtin.contains(name)) {
-            out.append(named.value(name, " "));
+            out.append(namedEntity(name, named));
             i = end + 1;
         } else {
             out.append('&');
@@ -201,24 +236,105 @@ QString keptStyle(const QString &style) {
     return out.join("; ");
 }
 
+// A drawing rather than a picture: its size is read from its first tag, as
+// drawing one to measure it can take as long as its author cares to make it.
+bool isSvg(QImageReader &reader) { return reader.format().startsWith("svg"); }
+
+QSize svgSize(const QByteArray &data) {
+    QXmlStreamReader xml(data);
+    while (!xml.atEnd())
+        if (xml.readNext() == QXmlStreamReader::StartElement) {
+            if (xml.name() != QLatin1String("svg"))
+                break;
+            auto pixels = [](QStringView value) {
+                qsizetype digits = 0;
+                while (digits < value.size() && (value[digits].isDigit() || value[digits] == '.'))
+                    ++digits;
+                const QStringView unit = value.mid(digits).trimmed();
+                return unit.isEmpty() || unit == QLatin1String("px") ? qRound(value.left(digits).toDouble()) : 0;
+            };
+            QSize size(pixels(xml.attributes().value("width")), pixels(xml.attributes().value("height")));
+            const auto box = xml.attributes().value("viewBox").toString().simplified().replace(',', ' ').split(' ', Qt::SkipEmptyParts);
+            if (size.isEmpty() && box.size() == 4)
+                size = QSize(qRound(box[2].toDouble()), qRound(box[3].toDouble()));
+            return size.isEmpty() ? QSize() : size;
+        }
+    return {};
+}
+
+// HTML without its <script>, <style> and <head> blocks, found by scanning: a
+// pattern would try every unclosed tag against all that follows it. One never
+// closed takes the rest with it.
+QString withoutBlocks(const QString &html) {
+    QString out;
+    qsizetype from = 0;
+    while (from < html.size()) {
+        qsizetype open = -1;
+        QLatin1String tag;
+        for (const QLatin1String name : {QLatin1String("script"), QLatin1String("style"), QLatin1String("head")}) {
+            qsizetype at = from;
+            while ((at = html.indexOf('<' + name, at, Qt::CaseInsensitive)) >= 0) {
+                const QChar next = at + 1 + name.size() < html.size() ? html[at + 1 + name.size()] : QChar(' ');
+                if (!next.isLetterOrNumber() && next != '-' && next != '_')
+                    break;
+                ++at;
+            }
+            if (at >= 0 && (open < 0 || at < open)) {
+                open = at;
+                tag = name;
+            }
+        }
+        if (open < 0)
+            break;
+        out += QStringView(html).mid(from, open - from);
+        const qsizetype close = html.indexOf("</" + tag, open, Qt::CaseInsensitive);
+        const qsizetype end = close < 0 ? -1 : html.indexOf('>', close);
+        if (end < 0)
+            return out;
+        from = end + 1;
+    }
+    out += QStringView(html).mid(from);
+    return out;
+}
+
 QSize imageSize(const QByteArray &data) {
     QByteArray copy = data;
     QBuffer buffer(&copy);
     buffer.open(QIODevice::ReadOnly);
     QImageReader reader(&buffer);
+    if (isSvg(reader))
+        return svgSize(data);
     return reader.size();
 }
 
 // An image no bigger than 128 px, enough to tell what kind of image it is.
+// A drawing is drawn for it only when plain: one that uses its own parts
+// over again can be made to take minutes, and is taken as it comes.
 QImage smallImage(const QByteArray &data) {
     QByteArray copy = data;
     QBuffer buffer(&copy);
     buffer.open(QIODevice::ReadOnly);
     QImageReader reader(&buffer);
+    if (isSvg(reader) && (data.size() > 512 * 1024 || data.contains("<use") || data.contains(":use")))
+        return {};
+    if (isSvg(reader)) {
+        const QSize drawn = svgSize(data);
+        reader.setScaledSize(drawn.isEmpty() ? QSize(128, 128) : drawn.scaled(128, 128, Qt::KeepAspectRatio));
+        return reader.read();
+    }
     const QSize size = reader.size();
     if (size.isValid() && (size.width() > 128 || size.height() > 128))
         reader.setScaledSize(size.scaled(128, 128, Qt::KeepAspectRatio));
     return reader.read();
+}
+
+// A comic's page is a picture: a drawing named as one is no page.
+bool isPicture(const QByteArray &data) {
+    QByteArray copy = data;
+    QBuffer buffer(&copy);
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader reader(&buffer);
+    return !isSvg(reader);
 }
 
 bool isImageName(const QString &name) {
@@ -477,69 +593,105 @@ QList<QRectF> Book::findPanels(const QImage &source, bool rightToLeft) {
         std::sort(values.begin(), values.end());
         return values[values.size() / 2];
     };
-    const int groundRed = median(reds), groundGreen = median(greens), groundBlue = median(blues);
-    auto ink = [&](int x, int y) {
-        const QRgb c = pixel(x, y);
-        return std::max({std::abs(qRed(c) - groundRed), std::abs(qGreen(c) - groundGreen),
-                         std::abs(qBlue(c) - groundBlue)}) > 32;
-    };
-
+    // Cut the page with one color taken as the gutters', and return the boxes found.
     struct Box {
         int left, top, right, bottom;    // right and bottom exclusive
     };
-    const int gap = std::max(4, height / 80);
-    // The stretches along one axis of a box that have ink, split where a run of
-    // empty lines at least gap long lies between them.
-    auto stretches = [&](const Box &box, bool rows) {
-        const int from = rows ? box.top : box.left, to = rows ? box.bottom : box.right;
-        const int across = rows ? box.right - box.left : box.bottom - box.top;
-        const int allowed = std::max(1, across / 160);
-        QList<std::pair<int, int>> out;
-        int start = -1, empty = 0;
-        for (int i = from; i < to; ++i) {
-            int count = 0;
-            for (int j = rows ? box.left : box.top; j < (rows ? box.right : box.bottom) && count <= allowed; ++j)
-                count += rows ? ink(j, i) : ink(i, j);
-            if (count > allowed) {
-                if (start < 0)
-                    start = i;
-                else if (empty >= gap) {
-                    out << std::pair{start, i - empty};
-                    start = i;
+    auto detect = [&](int groundRed, int groundGreen, int groundBlue) {
+        auto ink = [&](int x, int y) {
+            const QRgb c = pixel(x, y);
+            return std::max({std::abs(qRed(c) - groundRed), std::abs(qGreen(c) - groundGreen),
+                             std::abs(qBlue(c) - groundBlue)}) > 32;
+        };
+
+        // Gutters as thin as a scanned page's: two thirds of a percent of its height.
+        const int gap = std::max(3, height / 150);
+        // The stretches along one axis of a box that have ink, split where a run of
+        // empty lines at least gap long lies between them.
+        auto stretches = [&](const Box &box, bool rows) {
+            const int from = rows ? box.top : box.left, to = rows ? box.bottom : box.right;
+            const int across = rows ? box.right - box.left : box.bottom - box.top;
+            const int allowed = std::max(1, across / 160);
+            QList<std::pair<int, int>> out;
+            int start = -1, empty = 0;
+            for (int i = from; i < to; ++i) {
+                int count = 0;
+                for (int j = rows ? box.left : box.top; j < (rows ? box.right : box.bottom) && count <= allowed; ++j)
+                    count += rows ? ink(j, i) : ink(i, j);
+                if (count > allowed) {
+                    if (start < 0)
+                        start = i;
+                    else if (empty >= gap) {
+                        out << std::pair{start, i - empty};
+                        start = i;
+                    }
+                    empty = 0;
+                } else if (start >= 0) {
+                    ++empty;
                 }
-                empty = 0;
-            } else if (start >= 0) {
-                ++empty;
             }
-        }
-        if (start >= 0)
-            out << std::pair{start, to - empty};
-        return out;
+            if (start >= 0)
+                out << std::pair{start, to - empty};
+            return out;
+        };
+        QList<Box> found;
+        std::function<void(const Box &, int)> cut = [&](const Box &box, int depth) {
+            const auto rows = stretches(box, true);
+            if (depth < 4 && rows.size() > 1) {
+                for (const auto &[top, bottom] : rows)
+                    cut({box.left, top, box.right, bottom}, depth + 1);
+                return;
+            }
+            auto columns = stretches(box, false);
+            if (depth < 4 && columns.size() > 1) {
+                if (rightToLeft)
+                    std::reverse(columns.begin(), columns.end());
+                for (const auto &[left, right] : columns)
+                    cut({left, box.top, right, box.bottom}, depth + 1);
+                return;
+            }
+            const Box inked{columns.isEmpty() ? box.left : columns.first().first, rows.isEmpty() ? box.top : rows.first().first,
+                            columns.isEmpty() ? box.right : columns.last().second, rows.isEmpty() ? box.bottom : rows.last().second};
+            if (inked.right > inked.left && inked.bottom > inked.top)
+                found << inked;
+        };
+        cut({0, 0, width, height}, 0);
+        // Specks between panels aren't panels.
+        found.removeIf([&](const Box &b) { return (b.right - b.left) * (b.bottom - b.top) < width * height / 60; });
+        // Nor are a title's words, standing on bare paper with room between
+        // them. A panel is filled with its drawing, or, where the drawing is
+        // mostly paper, framed: at least half of it inked, or of its sides.
+        auto panel = [&](const Box &b) {
+            const int wide = b.right - b.left, tall = b.bottom - b.top;
+            qint64 inked = 0;
+            for (int y = b.top; y < b.bottom; ++y)
+                for (int x = b.left; x < b.right; ++x)
+                    inked += ink(x, y);
+            if (inked * 2 >= qint64(wide) * tall)
+                return true;
+            // A frame's line is the most inked of the few just inside a side.
+            const int deep = std::min({std::max(2, height / 300), wide, tall});
+            auto side = [&](bool row, int from, int direction) {
+                int most = 0;
+                for (int i = 0; i < deep; ++i) {
+                    int count = 0;
+                    for (int j = row ? b.left : b.top; j < (row ? b.right : b.bottom); ++j)
+                        count += row ? ink(j, from + i * direction) : ink(from + i * direction, j);
+                    most = std::max(most, count);
+                }
+                return double(most) / (row ? wide : tall);
+            };
+            return side(true, b.top, 1) + side(true, b.bottom - 1, -1) + side(false, b.left, 1) + side(false, b.right - 1, -1) >= 2;
+        };
+        if (std::count_if(found.cbegin(), found.cend(), panel) < 2)
+            found.clear();
+        return found;
     };
-    QList<Box> found;
-    std::function<void(const Box &, int)> cut = [&](const Box &box, int depth) {
-        const auto rows = stretches(box, true);
-        if (depth < 4 && rows.size() > 1) {
-            for (const auto &[top, bottom] : rows)
-                cut({box.left, top, box.right, bottom}, depth + 1);
-            return;
-        }
-        auto columns = stretches(box, false);
-        if (depth < 4 && columns.size() > 1) {
-            if (rightToLeft)
-                std::reverse(columns.begin(), columns.end());
-            for (const auto &[left, right] : columns)
-                cut({left, box.top, right, box.bottom}, depth + 1);
-            return;
-        }
-        const Box inked{columns.isEmpty() ? box.left : columns.first().first, rows.isEmpty() ? box.top : rows.first().first,
-                        columns.isEmpty() ? box.right : columns.last().second, rows.isEmpty() ? box.bottom : rows.last().second};
-        if (inked.right > inked.left && inked.bottom > inked.top)
-            found << inked;
-    };
-    cut({0, 0, width, height}, 0);
-    // Specks between panels aren't panels.
-    found.removeIf([&](const Box &b) { return (b.right - b.left) * (b.bottom - b.top) < width * height / 60; });
+    // The gutters are usually the color the page's edge mostly is; where the
+    // art runs to the edge instead, as on many scanned pages, they're paper.
+    QList<Box> found = detect(median(reds), median(greens), median(blues));
+    if (found.size() < 2)
+        found = detect(255, 255, 255);
     if (found.size() < 2)
         return {};
     QList<QRectF> panels;
@@ -647,6 +799,73 @@ bool Book::loadPdf(Error *error, const QString &password) {
     return true;
 }
 
+// The series an EPUB's package names it a volume of, and which: EPUB 3's
+// collection of type "series" (a "set" is a list it's on, as "100 best
+// novels", not a series), or Calibre's own. Its place may be a fraction.
+void Book::readSeries(const QByteArray &opf, QString *series, double *index) {
+    QHash<QString, QString> names, types, positions;
+    QString calibreSeries, calibreIndex;
+    QXmlStreamReader xml(xmlEntities(opf));
+    while (!xml.atEnd()) {
+        if (xml.readNext() != QXmlStreamReader::StartElement || xml.name() != u"meta")
+            continue;
+        const auto attributes = xml.attributes();
+        const QString property = attributes.value("property").toString();
+        const QString name = attributes.value("name").toString();
+        if (name == u"calibre:series")
+            calibreSeries = attributes.value("content").toString().simplified();
+        else if (name == u"calibre:series_index")
+            calibreIndex = attributes.value("content").toString();
+        else if (property == u"belongs-to-collection")
+            names.insert(attributes.value("id").toString(),
+                         xml.readElementText(QXmlStreamReader::IncludeChildElements).simplified());
+        else if (property == u"collection-type" || property == u"group-position") {
+            const QString refines = attributes.value("refines").toString().mid(1);
+            (property == u"collection-type" ? types : positions)
+                .insert(refines, xml.readElementText(QXmlStreamReader::IncludeChildElements).trimmed());
+        }
+    }
+    // The first named a series, in the package's own order.
+    QXmlStreamReader order(xmlEntities(opf));
+    while (!order.atEnd()) {
+        if (order.readNext() != QXmlStreamReader::StartElement || order.name() != u"meta"
+            || order.attributes().value("property") != u"belongs-to-collection")
+            continue;
+        const QString id = order.attributes().value("id").toString();
+        if (types.value(id) == u"series" && !names.value(id).isEmpty()) {
+            *series = names.value(id);
+            *index = positions.value(id).toDouble();
+            return;
+        }
+    }
+    if (!calibreSeries.isEmpty()) {
+        *series = calibreSeries;
+        *index = calibreIndex.toDouble();
+    }
+}
+
+bool Book::readSeries(const QString &path, QString *series, double *index) {
+    QList<Entry> entries;
+    Error error = Error::None;
+    if (!readArchive(path, &entries, &error, [](const QString &name) {
+            return name == u"META-INF/container.xml" || name.endsWith(u".opf", Qt::CaseInsensitive);
+        }))
+        return false;
+    QHash<QString, QByteArray> files;
+    for (Entry &entry : entries)
+        files.insert(entry.name, std::move(entry.data));
+    QXmlStreamReader container(files.value("META-INF/container.xml"));
+    while (!container.atEnd())
+        if (container.readNext() == QXmlStreamReader::StartElement && container.name() == u"rootfile") {
+            const QByteArray opf = files.value(container.attributes().value("full-path").toString());
+            if (opf.isEmpty())
+                return false;
+            readSeries(opf, series, index);
+            return true;
+        }
+    return false;
+}
+
 bool Book::loadEpub(Error *error) {
     QList<Entry> entries;
     if (!readArchive(path, &entries, error))
@@ -668,9 +887,24 @@ bool Book::loadEpub(Error *error) {
     struct Item {
         QString path, type, properties;
     };
+    // A book sold with copy protection lists its enciphered files here. Fonts
+    // are listed too when only scrambled, which leaves the book readable, so
+    // it is the chapters named that tell.
+    bool enciphered = false;
+    QXmlStreamReader encryption(files.value("META-INF/encryption.xml"));
+    while (!encryption.atEnd() && !enciphered)
+        if (encryption.readNext() == QXmlStreamReader::StartElement && encryption.name() == u"CipherReference") {
+            const QString uri = encryption.attributes().value("URI").toString().toLower();
+            enciphered = uri.endsWith(".xhtml") || uri.endsWith(".html") || uri.endsWith(".htm") || uri.endsWith(".xml");
+        }
+    if (enciphered) {
+        *error = Error::Protected;
+        return false;
+    }
     QHash<QString, Item> manifest;
     QStringList spine;
     QString ncxId, coverId;
+    readSeries(files.value(opfPath), &series, &seriesIndex);
     QXmlStreamReader opf(xmlEntities(files.value(opfPath)));
     while (!opf.atEnd()) {
         if (opf.readNext() != QXmlStreamReader::StartElement)
@@ -741,7 +975,7 @@ bool Book::loadEpub(Error *error) {
 
     static const QRegularExpression bodyPattern("<body[^>]*>(.*)</body>", QRegularExpression::DotMatchesEverythingOption
                                                                               | QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression dropPattern("<(script|style|head)\\b.*?</\\1\\s*>|<\\?xml.*?\\?>|<!--.*?-->",
+    static const QRegularExpression dropPattern("<\\?xml.*?\\?>|<!--.*?-->",
                                                 QRegularExpression::DotMatchesEverythingOption
                                                     | QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression svgPattern("<svg\\b.*?</svg\\s*>", QRegularExpression::DotMatchesEverythingOption
@@ -863,7 +1097,7 @@ bool Book::loadEpub(Error *error) {
             const auto body = bodyPattern.match(html);
             if (body.hasMatch())
                 html = body.captured(1);
-            html.remove(dropPattern);
+            html = withoutBlocks(html).remove(dropPattern);
         }
         // Images, SVG covers and links, the same in the chapter and its notes.
         auto finish = [&](QString text) {
@@ -1028,7 +1262,7 @@ bool Book::loadComic(Error *error) {
               [&](const Entry &a, const Entry &b) { return collator.compare(a.name, b.name) < 0; });
     for (Entry &entry : entries) {
         const QSize size = imageSize(entry.data);
-        if (!size.isValid())
+        if (size.isEmpty() || !isPicture(entry.data))
             continue;
         aspects << double(size.width()) / size.height();
         m_pages << std::move(entry.data);
@@ -1047,6 +1281,10 @@ bool Book::loadMarkdown(Error *error) {
         return false;
     }
     const QString text = decodeText(file.readAll());
+    if (text.trimmed().isEmpty()) {
+        *error = Error::Empty;
+        return false;
+    }
     static const QRegularExpression heading("^(#{1,2})[ \\t]+(.+?)[ \\t#]*$");
     static const QRegularExpression fenceLine("^ {0,3}(`{3,}|~{3,})(.*)$");
     // A chapter starts at every first- and second-level heading outside code.
@@ -1109,18 +1347,35 @@ bool Book::loadText(Error *error) {
         *error = Error::Unreadable;
         return false;
     }
-    const QString text = decodeText(file.readAll()).replace("\r\n", "\n");
-    // Cut at paragraph breaks, never inside one.
+    const QString text = decodeText(file.readAll()).replace("\r\n", "\n").replace('\r', '\n');
+    if (text.trimmed().isEmpty()) {
+        *error = Error::Empty;
+        return false;
+    }
+    // Cut at paragraph breaks, never inside one; a paragraph longer than a
+    // section, as when a text has no blank lines at all, is cut between lines.
+    static const QRegularExpression blankLine("\n[ \t]*\n");
     QString current;
-    for (const QString &paragraph : text.split("\n\n")) {
-        if (!current.isEmpty() && current.size() + paragraph.size() > textSectionLength) {
+    auto add = [&](const QString &piece, const QString &joint) {
+        if (!current.isEmpty() && current.size() + piece.size() > textSectionLength) {
             sections << current;
             aspects << 0;
             current.clear();
         }
-        current += (current.isEmpty() ? "" : "\n\n") + paragraph;
+        current += (current.isEmpty() ? QString() : joint) + piece;
+    };
+    for (const QString &paragraph : text.split(blankLine)) {
+        if (paragraph.size() <= textSectionLength) {
+            add(paragraph, "\n\n");
+            continue;
+        }
+        bool first = true;
+        for (const QString &line : paragraph.split('\n')) {
+            add(line, first ? "\n\n" : "\n");
+            first = false;
+        }
     }
-    if (!current.isEmpty() || sections.isEmpty()) {
+    if (!current.isEmpty()) {
         sections << current;
         aspects << 0;
     }
@@ -1279,32 +1534,67 @@ QList<SearchHit> Book::search(const QString &words, const std::atomic_bool *canc
             if (!page)
                 continue;
             const QSizeF size = page->pageSizeF();
-            const auto words = page->textList();
             int occurrence = 0;
-            for (const QRectF &rect : page->search(needle, Poppler::Page::IgnoreCase | Poppler::Page::IgnoreDiacritics)) {
-                // The same rule as flowing text: a match begins a word, so
-                // "axe" does not find "waxed".
-                bool inside = false;
+            // The page's words are asked for once, and only when it has a
+            // match: asking poppler for each match's line lays the whole
+            // page out again every time, seconds of it for a common word.
+            std::vector<std::unique_ptr<Poppler::TextBox>> boxes;
+            bool asked = false;
+            auto pageWords = [&]() -> const std::vector<std::unique_ptr<Poppler::TextBox>> & {
+                if (!asked) {
+                    boxes = page->textList();
+                    asked = true;
+                }
+                return boxes;
+            };
+            // The same rule as flowing text: a match begins a word, so "axe"
+            // does not find "waxed".
+            auto insideWord = [&](const QRectF &rect) {
                 const QRectF start(rect.x(), rect.y(), std::max(1.0, rect.width() * 0.25), rect.height());
-                for (const auto &box : words) {
+                for (const auto &box : pageWords()) {
                     if (!box->boundingBox().intersects(rect.adjusted(-1, -1, 1, 1)))
                         continue;
                     const QString word = box->text();
-                    for (int i = 0; i < word.size(); ++i) {
-                        if (!box->charBoundingBox(i).intersects(start))
-                            continue;
-                        if (i > 0 && word[i - 1].isLetterOrNumber())
-                            inside = true;
-                        break;
-                    }
-                    break;
+                    for (int i = 0; i < word.size(); ++i)
+                        if (box->charBoundingBox(i).intersects(start))
+                            return i > 0 && word[i - 1].isLetterOrNumber();
+                    return false;
                 }
-                if (inside)
+                return false;
+            };
+            auto lineAt = [&](const QRectF &rect) {
+                QList<std::pair<double, QString>> words;
+                for (const auto &box : pageWords()) {
+                    const QRectF bounds = box->boundingBox();
+                    if (bounds.center().y() >= rect.top() && bounds.center().y() <= rect.bottom())
+                        words.append({bounds.x(), box->text()});
+                }
+                std::stable_sort(words.begin(), words.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+                QStringList line;
+                for (const auto &word : words)
+                    line << word.second;
+                return line.join(' ').simplified();
+            };
+            for (const QRectF &rect : page->search(needle, Poppler::Page::IgnoreCase | Poppler::Page::IgnoreDiacritics)) {
+                if (insideWord(rect))
                     continue;
-                hits << SearchHit{index, occurrence++,
-                                  QRectF(rect.x() / size.width(), rect.y() / size.height(), rect.width() / size.width(),
-                                         rect.height() / size.height()),
-                                  -1, {}, 0};
+                SearchHit hit{index, occurrence++,
+                              QRectF(rect.x() / size.width(), rect.y() / size.height(), rect.width() / size.width(),
+                                     rect.height() / size.height()),
+                              -1, {}, 0};
+                // The words around it: the line it's on, across the page.
+                const QString line = lineAt(rect);
+                const qsizetype at = line.indexOf(needle, 0, Qt::CaseInsensitive);
+                if (at >= 0) {
+                    qsizetype from = std::max<qsizetype>(0, at - 60), to = std::min(line.size(), at + needle.size() + 90);
+                    if (from > 0)
+                        if (const qsizetype space = line.indexOf(' ', from); space >= 0 && space < at)
+                            from = space + 1;
+                    hit.context = (from > 0 ? QStringLiteral("…") : QString()) + line.mid(from, to - from)
+                                  + (to < line.size() ? QStringLiteral("…") : QString());
+                    hit.contextAt = int(at - from) + (from > 0 ? 1 : 0);
+                }
+                hits << hit;
             }
         }
         return hits;
