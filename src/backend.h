@@ -4,6 +4,8 @@
 #include <QFileSystemWatcher>
 #include <QFutureWatcher>
 #include <QObject>
+
+#include <optional>
 #include <QRectF>
 #include <QSet>
 #include <QTimer>
@@ -35,11 +37,13 @@ class Backend : public QObject {
     Q_PROPERTY(bool open READ isOpen NOTIFY bookChanged)
     Q_PROPERTY(int bookId READ bookId NOTIFY bookChanged)
     Q_PROPERTY(QString title READ title NOTIFY bookChanged)
+    // The open book's file, as the library knows it.
+    Q_PROPERTY(QString path READ path NOTIFY bookChanged)
     Q_PROPERTY(QString author READ author NOTIFY bookChanged)
     Q_PROPERTY(QString kind READ kind NOTIFY bookChanged)
     Q_PROPERTY(bool paged READ paged NOTIFY bookChanged)
     Q_PROPERTY(int sectionCount READ sectionCount NOTIFY bookChanged)
-    Q_PROPERTY(QVariantList toc READ toc NOTIFY bookChanged)
+    Q_PROPERTY(QVariantList toc READ toc NOTIFY tocChanged)
     Q_PROPERTY(QVariantList aspects READ aspects NOTIFY bookChanged)
     Q_PROPERTY(int textFormat READ textFormat NOTIFY bookChanged)
     Q_PROPERTY(QUrl baseUrl READ baseUrl NOTIFY bookChanged)
@@ -121,12 +125,20 @@ class Backend : public QObject {
     // What the footer's right side shows: "chapter" or "book" time left,
     // "page", "percent", or "none". P steps through them.
     Q_PROPERTY(QString progressShows READ progressShows WRITE setProgressShows NOTIFY settingsChanged)
-    // How the library shows its books: "grid" of covers or "list"; in
+    // How the library shows its books: on a "shelf" by their spines (a new
+    // library opens on it), with their covers to the room ("display"), as a
+    // "grid" of covers, or as a "list"; in
     // "recent", "title", "author" or "progress" order; and "all", "reading",
     // "unread" or "finished" ones.
     Q_PROPERTY(QString libraryView READ libraryView WRITE setLibraryView NOTIFY settingsChanged)
     Q_PROPERTY(QString librarySort READ librarySort WRITE setLibrarySort NOTIFY settingsChanged)
+    // How a book's spine looks on the shelf: its cover's edge printed round
+    // the spine, the edge alone, a wash of its cover's colors, or cloth.
+    Q_PROPERTY(QString spineStyle READ spineStyle WRITE setSpineStyle NOTIFY settingsChanged)
+    Q_PROPERTY(QStringList spineStyles READ spineStyles CONSTANT)
+    Q_PROPERTY(double shelfHeight READ shelfHeight WRITE setShelfHeight NOTIFY settingsChanged)
     Q_PROPERTY(QString libraryFilter READ libraryFilter WRITE setLibraryFilter NOTIFY settingsChanged)
+    Q_PROPERTY(QStringList libraryHidden READ libraryHidden WRITE setLibraryHidden NOTIFY settingsChanged)
     // How a flowing book's text is set, for every book: "serif" or "sans";
     // "compact", "normal" or "relaxed" lines; a "narrow", "medium" or "wide"
     // column; and ragged or justified lines.
@@ -134,10 +146,6 @@ class Backend : public QObject {
     Q_PROPERTY(QString lineSpacing READ lineSpacing WRITE setLineSpacing NOTIFY settingsChanged)
     Q_PROPERTY(QString columnWidth READ columnWidth WRITE setColumnWidth NOTIFY settingsChanged)
     Q_PROPERTY(bool justify READ justify WRITE setJustify NOTIFY settingsChanged)
-    // Whether the contents sidebar is open, so a book opens with it as the last was left.
-    Q_PROPERTY(bool sidebar READ sidebar WRITE setSidebar NOTIFY settingsChanged)
-    // Whether the notebook pane is open, likewise.
-    Q_PROPERTY(bool notebookShown READ notebookShown WRITE setNotebookShown NOTIFY settingsChanged)
 
 public:
     static constexpr double defaultTextScale = 1.5;
@@ -158,6 +166,7 @@ public:
 
     bool isOpen() const { return bool(m_book); }
     int bookId() const { return m_book ? m_book->id : 0; }
+    QString path() const { return m_book ? m_book->path : QString(); }
     QString title() const { return m_book ? m_book->title : QString(); }
     QString author() const { return m_book ? m_book->author : QString(); }
     QString kind() const { return m_book ? m_book->kindName() : QString(); }
@@ -238,13 +247,27 @@ public:
     static QStringList progressModes() { return {"chapter", "book", "page", "percent", "none"}; }
     static constexpr double defaultWordsPerMinute = 250;
     QString libraryView() const { return m_libraryView; }
-    void setLibraryView(const QString &view) { setChoice(&m_libraryView, view, {"grid", "list"}); }
+    void setLibraryView(const QString &view) { setChoice(&m_libraryView, view, {"grid", "list", "shelf", "display"}); }
+    static QStringList spineStyles() { return {"printed", "cover", "wash", "cloth"}; }
+    QString spineStyle() const { return m_spineStyle; }
+    void setSpineStyle(const QString &style) { setChoice(&m_spineStyle, style, spineStyles()); }
+    // How tall a shelf is drawn, which is the books' size, or 0 for their
+    // usual size: kept so, not as a count of shelves, for a window of any
+    // size to show books as large, on as many shelves as that makes.
+    double shelfHeight() const { return m_shelfHeight; }
+    void setShelfHeight(double height);
     QString librarySort() const { return m_librarySort; }
     void setLibrarySort(const QString &sort) { setChoice(&m_librarySort, sort, {"recent", "title", "author", "progress"}); }
     QString libraryFilter() const { return m_libraryFilter; }
     void setLibraryFilter(const QString &filter) {
         setChoice(&m_libraryFilter, filter, {"all", "reading", "unread", "finished"});
     }
+    // The types kept out of the library's view. Books are EPUBs; documents
+    // are PDFs, Markdown and text. What is hidden is kept, not what is
+    // shown, so a type that comes later is seen.
+    static QStringList libraryTypes() { return {"books", "comics", "documents"}; }
+    QStringList libraryHidden() const { return m_libraryHidden; }
+    void setLibraryHidden(const QStringList &hidden);
     QString typeface() const { return m_typeface; }
     void setTypeface(const QString &typeface);
     QString lineSpacing() const { return m_lineSpacing; }
@@ -253,10 +276,6 @@ public:
     void setColumnWidth(const QString &width);
     bool justify() const { return m_justify; }
     void setJustify(bool justify);
-    bool sidebar() const { return m_sidebar; }
-    void setSidebar(bool sidebar);
-    bool notebookShown() const { return m_notebookShown; }
-    void setNotebookShown(bool shown);
     static QStringList typefaces() { return {"serif", "sans"}; }
     static QStringList lineSpacings() { return {"compact", "normal", "relaxed"}; }
     static QStringList columnWidths() { return {"narrow", "medium", "wide"}; }
@@ -268,6 +287,8 @@ public:
     Q_INVOKABLE void openRecent(int index);
     // Forgets a book by its path, as the library lists it.
     Q_INVOKABLE void forgetPath(const QString &path);
+    // Puts back the book last forgotten, as it was and where it stood.
+    Q_INVOKABLE void unforget();
     // Marks a book read to the end, or not.
     Q_INVOKABLE void setFinished(const QString &path, bool finished);
     // The folders whose books join the library by themselves: ~/Books.
@@ -277,6 +298,15 @@ public:
     Q_INVOKABLE void pickFile();
     Q_INVOKABLE void close();
     Q_INVOKABLE void goTo(int section, double position = 0);
+    // While held, a book that has finished loading waits to be taken in,
+    // which can stop the window a moment, until let go: the library's
+    // opening animation loads the book as it flies and takes it in once it
+    // has landed.
+    Q_INVOKABLE void holdOpening(bool hold);
+    // While held, the chapters' opening words, found after the book has
+    // opened, wait to be told to the contents, which rebuilding stops the
+    // window a moment: the opening animation holds them until it is done.
+    Q_INVOKABLE void holdContents(bool hold);
     Q_INVOKABLE void goToEntry(int tocIndex);
     // Follows a link inside the book, and says whether it was one.
     Q_INVOKABLE bool followLink(const QString &link);
@@ -303,7 +333,10 @@ public:
     Q_INVOKABLE void removeHighlight(int index);
     Q_INVOKABLE void goToHighlight(int index);
     // Draws this section's highlights in a chapter's text, colors by name.
-    Q_INVOKABLE void paintHighlights(QQuickTextDocument *document, const QVariantMap &colors) const;
+    // Also gives the links and note numbers the link color, Qt's own being a
+    // dark blue that disappears on a dark theme.
+    Q_INVOKABLE void paintHighlights(QQuickTextDocument *document, const QVariantMap &colors,
+                                     const QVariantMap &inks = {}, const QColor &link = {}) const;
     // The open book's highlights and notes as Markdown, copied to the clipboard.
     Q_INVOKABLE void copyNotes();
     // Looks a word up in a dictionary installed here, sdcv's or dictd's; the
@@ -314,6 +347,10 @@ public:
     static QStringList highlightColors() { return {"yellow", "green", "blue", "pink"}; }
     // Where the library is kept, for the commands, which read it as it is.
     static QString stateFile();
+    // What a chapter named only by its number begins with, from its text:
+    // the first line that isn't its heading or those of the parts it is in,
+    // cut at a word to about a line.
+    static QString openingWords(const QString &plain, const QStringList &headings = {});
     Q_INVOKABLE void removeBookmark(int index);
     Q_INVOKABLE bool goBack();
     Q_INVOKABLE bool goForward();
@@ -376,6 +413,8 @@ signals:
     void errorChanged();
     void passwordChanged();
     void bookChanged();
+    // A new book's contents, or the opening words of its chapters, found after it.
+    void tocChanged();
     void sectionChanged();
     void textChanged();
     void positionChanged();
@@ -399,7 +438,7 @@ signals:
     void settingsChanged();
 
 private:
-    enum class Problem { None, Missing, Unreadable, Unsupported, Empty, Picker, State };
+    enum class Problem { None, Missing, Unreadable, Unsupported, Empty, Protected, Picker, Unsaved };
     struct Entry {
         QString path, title, author, kind;
         int section = 0, sections = 0;
@@ -423,6 +462,22 @@ private:
         // The reader unmarked a finished book while still at its end. Stay
         // unmarked until they leave the end and come back.
         bool holdUnfinished = false;
+        // The cover's own color, as "#rrggbb", and the cover file it was
+        // taken from: a new cover has its color found again.
+        QString tone, toneOf;
+        // The series it's a volume of and which volume, and the file as it
+        // was when they were read: a changed file is read for them again.
+        QString series;
+        double seriesIndex = 0;
+        QString seriesOf;
+        // How long it is, in words, and the file as it was when counted.
+        qint64 length = 0;
+        QString lengthOf;
+        // How light the cover is along the edge a spine shows, 0 to 1, taken
+        // with its color from the same file; -1 until it's been looked at.
+        double edge = -1;
+        // And how busy it is there: how far its lightness strays, 0 to 0.5.
+        double edgeSpread = 0;
     };
     struct Loaded {
         std::shared_ptr<Book> book;
@@ -430,6 +485,16 @@ private:
     };
 
     void loaded(int generation, const QString &path, const Loaded &result);
+    // A book loaded while held, kept until let go.
+    struct Held {
+        int generation = 0;
+        QString path;
+        Loaded result;
+    };
+    bool m_holding = false;
+    std::optional<Held> m_held;
+    bool m_contentsHeld = false;
+    bool m_contentsWaiting = false;
     void setProblem(Problem problem, const QString &detail = {});
     void setTarget(int target);
     void updateText();
@@ -440,12 +505,16 @@ private:
     void readState();
 
     QString m_stateFile;
-    // A library that did not parse is left on disk. Saving would replace it.
-    bool m_stateBroken = false;
     FilePicker *m_picker = nullptr;
     QList<Entry> m_library;
+    // The book last forgotten and where it stood, for it to be put back.
+    std::optional<Entry> m_forgotten;
+    qsizetype m_forgottenAt = 0;
     std::shared_ptr<OpenBook> m_open = std::make_shared<OpenBook>();
     std::shared_ptr<Book> m_book;
+    // By contents entry, for those named only by a number; found after the
+    // book opens, with its text.
+    QStringList m_openings;
     int m_nextId = 1;
     int m_generation = 0;
     bool m_loading = false;
@@ -471,10 +540,38 @@ private:
     mutable bool m_painting = false;
     // Covers, as small images in a cache, and the book whose cover is being made.
     QString m_coverDirectory;
-    QSet<QString> m_coverTried;
+    // Each book tried, with its file's size and time as they were then: a
+    // book still being written, as a download is, is tried again once the
+    // file has changed, and checked back on while it does.
+    QHash<QString, QString> m_coverTried;
+    QTimer m_coverRetry;
+    QTimer m_filledTimer;
     bool m_coverBusy = false;
     QString coverFile(const QString &path) const;
     void fillCovers();
+    // Each cover's color, found in the background from its saved image.
+    QSet<QString> m_toneTried;
+    bool m_toneBusy = false;
+    // Each saved cover's width over its height, read from its file's header
+    // once: the file's name changes with the book's, so it never goes stale.
+    mutable QHash<QString, double> m_coverAspect;
+    // The library as last listed, kept until it changes or the event loop
+    // turns: the window reads it a book at a time, and each read would
+    // otherwise list the whole library again.
+    mutable QVariantList m_listed;
+    mutable bool m_listedValid = false;
+    double coverAspect(const QString &file) const;
+    QVariantList listLibrary() const;
+    void libraryEdited();
+    void libraryFilled();
+    void fillTones();
+    // Each EPUB's series, read in the background from its package alone.
+    bool m_seriesBusy = false;
+    void fillSeries();
+    // Each book's length, counted in the background, a book at a time.
+    bool m_lengthBusy = false;
+    QSet<QString> m_lengthTried;
+    void fillLengths();
     void saveCover(const std::shared_ptr<Book> &book);
     // Watched folders.
     QStringList m_folders;
@@ -507,7 +604,10 @@ private:
     // A book reads best in a serif, as printed books are set.
     double m_wordsPerMinute = defaultWordsPerMinute;
     QString m_progressShows = "chapter";
-    QString m_libraryView = "grid", m_librarySort = "recent", m_libraryFilter = "all";
+    QString m_libraryView = "shelf", m_librarySort = "recent", m_libraryFilter = "all";
+    QStringList m_libraryHidden;
+    QString m_spineStyle = "printed";
+    double m_shelfHeight = 0;
     // Seconds read on each day, by "2026-11-24".
     QMap<QString, double> m_readingDays;
     void setChoice(QString *setting, const QString &value, const QStringList &choices);
@@ -515,9 +615,8 @@ private:
     QString m_lineSpacing = "normal";
     QString m_columnWidth = "medium";
     bool m_justify = false;
-    bool m_sidebar = false;
-    bool m_notebookShown = false;
     bool m_spread = false;
-    QString m_transition = "slide";
+    // As on a Kindle, pages change at once until the reader picks a turn.
+    QString m_transition = "none";
     QTimer m_saveTimer;
 };

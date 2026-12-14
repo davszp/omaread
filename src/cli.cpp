@@ -55,6 +55,7 @@ std::shared_ptr<Book> open(const Command &command) {
     case Book::Error::Locked: print(stderr, path + " is locked; pass --password."); break;
     case Book::Error::WrongPassword: print(stderr, "That password doesn't open " + path + "."); break;
     case Book::Error::Empty: print(stderr, path + " has nothing in it to read."); break;
+    case Book::Error::Protected: print(stderr, path + " is copy-protected, so it can't be read."); break;
     case Book::Error::Unreadable: print(stderr, path + " couldn't be read. It may be damaged."); break;
     }
     return book;
@@ -262,7 +263,7 @@ int skill(const QStringList &arguments) {
         QFile::remove(link);
     else if (existing.exists())
         return fail(link + " exists and is not a link; leaving it alone.");
-    if (!home.mkpath(".claude/skills") || !QFile::link("../../.agents/skills/omaread", link))
+    if (!home.mkpath(".claude/skills") || !QFile::link(home.absoluteFilePath(".agents/skills/omaread"), link))
         return fail("Could not link " + link);
     result.insert("linked", link);
     if (!command.isJson())

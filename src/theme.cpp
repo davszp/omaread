@@ -216,13 +216,17 @@ void Theme::reload() {
         textSize = readBaseSize(m_directory + "/theme/shell.toml");
     if (textSize <= 0)
         textSize = 12;
+    // Kept in range before comparing, or a size outside it would count as a
+    // change on every reload and fade the window each time.
+    textSize = std::clamp(textSize, 8, 48);
 
     const Palette palette = readThemeColors(m_directory + "/theme/colors.toml");
     const bool light = palette.colors.isEmpty() ? false : palette.light;
     if (palette.colors != m_colors || light != m_light || textSize != m_textSize) {
+        emit aboutToChange();
         m_colors = palette.colors;
         m_light = light;
-        m_textSize = std::clamp(textSize, 8, 48);
+        m_textSize = textSize;
         emit changed();
     }
 }

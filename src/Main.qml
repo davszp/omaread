@@ -44,69 +44,86 @@ ApplicationWindow {
         return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05)
     }
     readonly property int uiSize: font.pixelSize
+    // Keys, page numbers and counts in the system's monospace, as Omarchy's
+    // apps set them; the book itself keeps its own typeface.
+    readonly property string mono: "monospace"
+    readonly property int figureSize: Math.round(uiSize * 0.9)
+    // What a dialog dims the window with: darker, never Material's own wash,
+    // which a popup outside the window's Material theme paints pale gray.
+    readonly property Component dimmer: Component {
+        Rectangle {
+            color: Qt.rgba(0, 0, 0, theme.light ? 0.3 : 0.55)
+        }
+    }
     // The reading text, as a multiple of the desktop's text size.
     readonly property int readingSize: Math.round(theme.textSize * backend.textScale)
-    // The reading settings, as the text view uses them.
-    readonly property real lineHeight: backend.lineSpacing === "compact" ? 1.2 : backend.lineSpacing === "relaxed" ? 1.65 : 1.4
+    // The reading settings, as the text view uses them. The spacing is a
+    // multiple of the typeface's own line height, already about 1.35 times
+    // the text size, so lines sit about 1.35, 1.55 and 1.8 times apart, as a
+    // printed book's and Kindle's do.
+    readonly property real lineHeight: backend.lineSpacing === "compact" ? 1.0 : backend.lineSpacing === "relaxed" ? 1.33 : 1.15
     readonly property int columnChars: backend.columnWidth === "narrow" ? 28 : backend.columnWidth === "wide" ? 42 : 34
 
     // Single-key shortcuts rest while a popup or the search field has the keyboard.
-    readonly property bool busy: help.opened || contents.visible || notebook.visible || skim.visible || passwordDialog.opened
+    // The contents and the notebook are dialogs too, keeping the keys their lists use.
+    readonly property bool busy: help.opened || skim.visible || passwordDialog.opened || forgetDialog.visible
                                  // From the moment it appears, not once its opening animation ends,
                                  // or a key pressed right after S turns the page behind it.
-                                 || settings.visible || note.visible || selectionBar.visible || noteEditor.visible
-                                 || lookup.visible
+                                 || settings.visible || (note.visible && !note.peek) || selectionBar.visible || noteEditor.visible
+                                 || lookup.visible || contents.visible || notebook.visible || sortMenu.visible
+                                 || opening.running
                                  || findField.activeFocus || shelfSearch.activeFocus
     readonly property bool reading: backend.open && !busy && settled
-    // How much of the window's sides the panes take, eased as they slide:
-    // the contents' at the start of a line's direction, the notebook's at its end.
-    property real contentsInset: contents.visible ? contents.width : 0
-    property real notebookInset: notebook.visible ? notebook.width : 0
-    Behavior on contentsInset { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-    Behavior on notebookInset { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-    // Whether the window holds both panes with the text between them, uncovered.
-    readonly property bool roomForBoth: width - contents.width - notebook.width
-                                        >= (backend.paged ? width * 0.4 : prose.width + 32)
-    // A pane never covers the text: opening one where both don't fit closes
-    // the other, which comes back once the window has room for it again.
-    function openPane(pane, other) {
-        pane.bumped = false
-        if (other.visible && !roomForBoth) {
-            other.bumped = true
-            other.close()
-        }
-        pane.open()
+    // A pane's list has the keys: Home, End and the page keys move in it.
+    readonly property bool listKeys: chapters.activeFocus || noteList.activeFocus
+    // A page of whole lines leaves less than a line over at its foot, and
+    // the footer's line sits below that. Half of both goes above the first
+    // line, so the text stands as far from the window's top as from the
+    // footer, by the ink: the capitals' tops, the descenders' feet and the
+    // footer's capitals, not the lines' boxes. The space over is the
+    // chapter's usual page's, so the first line stays put as pages turn.
+    FontMetrics { id: proseMetrics; font: prose.font }
+    FontMetrics { id: footerMetrics; font: chapterLabel.font }
+    readonly property real pageBalance: {
+        if (backend.paged || pageTops.length < 2)
+            return 0
+        const room = Math.max(40, view.height - 2 * prose.margin)
+        const spans = []
+        for (let i = 1; i < pageTops.length; ++i)
+            spans.push(pageTops[i] - pageTops[i - 1])
+        spans.sort((a, b) => a - b)
+        const over = Math.max(0, room - spans[Math.floor(spans.length / 2)])
+        // The line's own room above its capitals, and below its descenders.
+        const aboveCaps = proseMetrics.ascent - proseMetrics.tightBoundingRect("H").height
+        // A line's box, as the text lays it out, before the spacing the
+        // reading settings add below it.
+        const measured = prose.positionToRectangle(prose.positionAt(1, pageTops[1] + 1)).height
+        // A heading or a picture starting the page isn't a line of the text.
+        const box = measured >= proseMetrics.height && measured < proseMetrics.height * 1.2 ? measured : proseMetrics.height
+        const belowInk = box * lineHeight - proseMetrics.ascent
+                         - proseMetrics.tightBoundingRect("gjpqy").bottom
+        const footer = Math.max(0, (statusBar.height - chapterLabel.implicitHeight) / 2)
+                       + footerMetrics.ascent - footerMetrics.tightBoundingRect("H").height
+        return Math.max(0, Math.round((over + belowInk + footer - aboveCaps) / 2))
     }
-    onRoomForBothChanged: {
-        if (!backend.open)
-            return
-        if (!roomForBoth && contents.visible && notebook.visible) {
-            // The one without the keys makes way.
-            const other = noteList.activeFocus ? contents : notebook
-            other.bumped = true
-            other.close()
-        } else if (roomForBoth) {
-            // Whatever had the keys keeps them: a popup takes them as it opens.
-            const keys = noteList.activeFocus ? noteList : chapters.activeFocus ? chapters : view
-            for (const pane of [contents, notebook])
-                if (pane.bumped && !pane.visible) {
-                    pane.bumped = false
-                    pane.quiet = true
-                    pane.keysTo = keys
-                    pane.open()
-                }
-        }
+    // Panels a shade apart from the page, in the theme's own color for them,
+    // as Omarchy's other apps use it: lighter_background, or, where a theme
+    // has none or gives the page's own, the page moved a little toward the text.
+    readonly property color panel: {
+        const named = theme.colors.lighter_background
+        return named && !Qt.colorEqual(named, theme.background) ? named
+            : Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.06))
     }
-    // A pane closing gives the keys to the other one still open, or the page.
-    function giveKeysBack() {
-        if (contents.visible)
-            chapters.forceActiveFocus()
-        else if (notebook.visible)
-            noteList.forceActiveFocus()
-        else
-            view.forceActiveFocus()
-    }
+    // The quiet edge that sets a panel or dialog apart, as in Plain and Folio.
+    readonly property color problemColor: theme.colors.red || theme.accent
+    readonly property color edge: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.16)
+    // A dialog closing gives the keys back to the page.
+    function giveKeysBack() { view.forceActiveFocus() }
     readonly property bool browsing: !backend.open && !busy && settled
+    // The library has the keys whenever it's shown, from the start and back
+    // from a book, as Space held on a shelf needs them to come to it, not to
+    // the window, nor to a book put away.
+    onBrowsingChanged: if (browsing && !searchOpen) library.forceActiveFocus()
     readonly property bool shelfKeys: browsing && !shelfSearch.activeFocus
 
     // Hyprland sizes a new window once it's on screen, so the first frames
@@ -137,8 +154,28 @@ ApplicationWindow {
     property bool restoring: false
     property bool finding: false
     property string toast: ""
+    // What the notice's Undo does, when it has one: a book forgotten put back.
+    property var undo: null
 
-    readonly property int step: backend.paged && backend.spread && !panelView ? 2 : 1
+    // The shape a paged book's pages mostly have, width over height.
+    readonly property real usualAspect: {
+        if (!backend.paged)
+            return 0
+        const shapes = backend.aspects.filter(a => a > 0).sort((a, b) => a - b)
+        return shapes.length > 0 ? shapes[Math.floor(shapes.length / 2)] : 0
+    }
+    // A page much wider than the others, a comic's title strip or a drawing
+    // across two pages, stands alone where pages are shown two at a time.
+    function standsAlone(page) { return usualAspect > 0 && fullAspect(page) > usualAspect * 1.5 }
+    // Whether a page is shown with the one after it.
+    function pairsWithNext(page) {
+        return backend.paged && backend.spread && !panelView && page >= 0 && page + 1 < backend.sectionCount
+            && !standsAlone(page) && !standsAlone(page + 1)
+    }
+    // How many pages a turn goes on by, and how many back: the pages before
+    // these may be two where these are one.
+    readonly property int step: pairsWithNext(backend.section) ? 2 : 1
+    readonly property int stepBack: pairsWithNext(backend.section - 2) ? 2 : 1
     // A paged book read right to left, as manga are: pages side by side and
     // page turns go the other way.
     readonly property bool bookRightToLeft: backend.paged && backend.rightToLeft
@@ -146,7 +183,7 @@ ApplicationWindow {
     // the book reads the other way.
     readonly property int turnSide: turnDirection * (bookRightToLeft ? -1 : 1)
     readonly property var shownPages: !backend.paged ? []
-        : backend.spread && !panelView && backend.section + 1 < backend.sectionCount ? [backend.section, backend.section + 1]
+        : step === 2 ? [backend.section, backend.section + 1]
         : [backend.section]
     readonly property string tint: backend.tintPages
         ? "/" + String(theme.background).slice(1, 7) + "/" + String(theme.foreground).slice(1, 7) : ""
@@ -253,8 +290,8 @@ ApplicationWindow {
         restoring = true
         zoom = z
         const ph = fitted * z, pw = ph * a
-        const rowX = Math.max(m, (view.width - pw) / 2)
-        const cx = rowX + (r.x + r.width / 2) * pw, cy = m + (r.y + r.height / 2) * ph
+        const rowX = Math.max(m, (view.width - pw) / 2), rowY = Math.max(m, (view.height - ph) / 2)
+        const cx = rowX + (r.x + r.width / 2) * pw, cy = rowY + (r.y + r.height / 2) * ph
         view.contentX = Math.max(0, Math.min(cx - view.width / 2, Math.max(0, pw + 2 * m - view.width)))
         view.contentY = Math.max(0, Math.min(cy - view.height / 2, Math.max(0, ph + 2 * m - view.height)))
         restoring = false
@@ -318,7 +355,7 @@ ApplicationWindow {
         }
         if (view.contentY <= 1) {
             if (backend.section > 0)
-                jump(Math.max(0, backend.section - step), 1)
+                jump(Math.max(0, backend.section - stepBack), 1)
         } else {
             turn(-1, () => view.contentY = Math.max(0, view.contentY - screenStep()))
         }
@@ -373,42 +410,240 @@ ApplicationWindow {
              : filter === "unread" ? !book.started && !book.finished
              : filter === "finished" ? book.finished : true
     }
-    function countIn(filter) { return backend.library.filter(b => inFilter(b, filter)).length }
+    // And of which type: an EPUB is a book; a PDF, Markdown or text, a document.
+    function typeOf(book) { return book.kind === "epub" ? "books" : book.kind === "comic" ? "comics" : "documents" }
+    // The types the library holds: only with more than one is there a choice.
+    readonly property var libraryTypes: ["books", "comics", "documents"].filter(t => backend.library.some(b => typeOf(b) === t))
+    // Those of them shown, or all when every one it holds is hidden, so the
+    // library never empties with no way back.
+    readonly property var shownTypes: {
+        const shown = libraryTypes.filter(t => !backend.libraryHidden.includes(t))
+        return shown.length > 0 ? shown : libraryTypes
+    }
+    readonly property bool typesHidden: shownTypes.length < libraryTypes.length
+    function inType(book) { return shownTypes.includes(typeOf(book)) }
+    // Shows these of the library's types; what is hidden of a type it
+    // doesn't hold stays as it was.
+    function showTypes(types) {
+        if (types.length > 0)
+            backend.libraryHidden = backend.libraryHidden.filter(t => !libraryTypes.includes(t))
+                                           .concat(libraryTypes.filter(t => !types.includes(t)))
+    }
+    // One type shown or hidden; the last one shown stays.
+    function toggleType(type) {
+        showTypes(shownTypes.includes(type) ? shownTypes.filter(t => t !== type) : shownTypes.concat([type]))
+    }
+    // How many books a filter would show, of the types shown.
+    function countIn(filter) { return backend.library.filter(b => inFilter(b, filter) && inType(b)).length }
     readonly property var shelf: {
         const words = shelfSearch.text.trim().toLowerCase()
         const collator = (a, b) => a.localeCompare(b, Qt.locale().name, { numeric: true, sensitivity: "base" })
-        const books = backend.library.filter(b => inFilter(b, backend.libraryFilter)
+        const books = backend.library.filter(b => inFilter(b, backend.libraryFilter) && inType(b)
             && (words === "" || b.title.toLowerCase().includes(words) || (b.author || "").toLowerCase().includes(words)))
         const sort = backend.librarySort
-        return books.sort((a, b) => sort === "title" ? collator(a.title, b.title)
-                                  : sort === "author" ? collator(a.author || "￿", b.author || "￿") || collator(a.title, b.title)
+        // A series stands together, in its order, where its name would.
+        const bySeries = (a, b) => collator(a.series || a.title, b.series || b.title)
+                                   || (a.seriesIndex || 0) - (b.seriesIndex || 0) || collator(a.title, b.title)
+        return books.sort((a, b) => sort === "title" ? bySeries(a, b)
+                                  : sort === "author" ? collator(a.author || "￿", b.author || "￿") || bySeries(a, b)
                                   : sort === "progress" ? b.progress - a.progress
                                   : b.recent - a.recent)
     }
-    readonly property var shelfView: backend.libraryView === "grid" ? shelfGrid : shelfList
+    // Titles more than one book in the library has, told apart in the list
+    // by their files' names, as nothing else would.
+    readonly property var sharedTitles: {
+        const seen = {}, shared = {}
+        for (const b of backend.library) {
+            const key = (b.title || "").toLowerCase() + "\n" + (b.author || "").toLowerCase()
+            if (seen[key])
+                shared[key] = true
+            seen[key] = true
+        }
+        return shared
+    }
+    function sharesTitle(book) {
+        return sharedTitles[(book.title || "").toLowerCase() + "\n" + (book.author || "").toLowerCase()] === true
+    }
+    readonly property var shelfView: backend.libraryView === "grid" ? shelfGrid
+                                   : backend.libraryView === "shelf" || backend.libraryView === "display" ? bookshelf : shelfList
     function sortName(sort) {
         return sort === "title" ? qsTr("Title") : sort === "author" ? qsTr("Author")
              : sort === "progress" ? qsTr("Progress") : qsTr("Recent")
     }
+    function setSort(sort) {
+        backend.librarySort = sort
+        say(qsTr("In order of: %1").arg(sortName(sort)))
+    }
     function nextSort() {
         const sorts = ["recent", "title", "author", "progress"]
-        backend.librarySort = sorts[(sorts.indexOf(backend.librarySort) + 1) % sorts.length]
-        say(qsTr("In order of: %1").arg(sortName(backend.librarySort)))
+        setSort(sorts[(sorts.indexOf(backend.librarySort) + 1) % sorts.length])
+    }
+    // The library's find bar, called up by / and put away by Escape, with
+    // the words in it, or by opening a book.
+    property bool searchOpen: false
+    function closeShelfFind() {
+        shelfSearch.text = ""
+        searchOpen = false
+        library.forceActiveFocus()
+    }
+    function filterName(key) {
+        return key === "reading" ? qsTr("Reading") : key === "unread" ? qsTr("Not started")
+             : key === "finished" ? qsTr("Finished") : qsTr("All")
+    }
+    function typeName(key) {
+        return key === "books" ? qsTr("Books") : key === "comics" ? qsTr("Comics")
+             : qsTr("Documents")
+    }
+    // The types shown, named when some are hidden.
+    readonly property string typesName: typesHidden ? shownTypes.map(t => typeName(t)).join(" · ") : ""
+    // Which books, when not every one: the types, then how far read.
+    readonly property string showingName: [typesName,
+                                           backend.libraryFilter !== "all" ? filterName(backend.libraryFilter) : ""]
+                                          .filter(t => t !== "").join(" · ")
+    // Covers, a list, a bookshelf of spines, or one of covers, in turn.
+    function nextView() {
+        const views = ["grid", "list", "shelf", "display"]
+        backend.libraryView = views[(views.indexOf(backend.libraryView) + 1) % views.length]
+    }
+    function spineName(style) {
+        return style === "wash" ? qsTr("Colors") : style === "cloth" ? qsTr("Cloth")
+             : style === "cover" ? qsTr("Cover") : qsTr("Printed")
+    }
+    function nextSpine() {
+        const styles = backend.spineStyles
+        backend.spineStyle = styles[(styles.indexOf(backend.spineStyle) + 1) % styles.length]
+        say(qsTr("Spines: %1").arg(spineName(backend.spineStyle)))
     }
     function nextFilter(step) {
         const filters = ["all", "reading", "unread", "finished"]
         backend.libraryFilter = filters[(filters.indexOf(backend.libraryFilter) + step + filters.length) % filters.length]
     }
+    // Every type, then each the library holds alone, in turn.
+    function nextType() {
+        const at = !typesHidden ? -1 : shownTypes.length === 1 ? libraryTypes.indexOf(shownTypes[0]) : -1
+        showTypes(at + 1 < libraryTypes.length ? [libraryTypes[at + 1]] : libraryTypes)
+    }
     // The book chosen, kept within the ones shown as a search or filter narrows them.
+    // A book with highlights or bookmarks asks first: forgetting it loses them.
+    function forget(book) {
+        if (book.marks > 0)
+            forgetDialog.ask(book)
+        else
+            forgetNow(book)
+    }
+    // Forgotten, it can be put back for a few seconds, in case Delete was
+    // pressed on the wrong book: its place in it goes with it.
+    function forgetNow(book) {
+        // The title is read first: book is a place in backend.library, which
+        // holds another book once this one has gone.
+        const title = book.title
+        backend.forgetPath(book.path)
+        say(qsTr("Removed “%1”").arg(title), () => backend.unforget())
+    }
     function shelfBook() { return shelf[Math.max(0, Math.min(shelfView.currentIndex, shelf.length - 1))] }
-    function openShelf() {
+    // On the bookshelf, a book is taken down and opened, unless pages are
+    // set to change at once, when the book does too.
+    // The library's menu, at the pointer: for the book at index, or, at -1,
+    // for the library alone. Beside the pointer, not under it, so nothing in
+    // it is chosen until the pointer goes there: to the pointer's left where
+    // the window ends before the menu would.
+    function askMenu(index, item, x, y) {
+        shelfMenu.book = index >= 0 ? win.shelf[index] || null : null
+        const beside = 2
+        const fits = item.mapToItem(null, x, y).x + beside + shelfMenu.width <= win.width
+        shelfMenu.popup(item, fits ? x + beside : x - beside - shelfMenu.width, y)
+    }
+    // The shelves the bookcase shows at once: - a shelf more, + a shelf
+    // fewer, down to one, 0 as many as stand in the window at the books'
+    // usual size; or any of them from the menu. Kept as how tall a shelf
+    // then is, which is to say as the books' size: a window made larger or
+    // smaller shows more shelves or fewer, of books as large.
+    function setShelves(shelves) {
+        overview = false
+        backend.shelfHeight = bookshelf.shelfHeightFor(shelves)
+        say(qsTr("%Ln shelves", "", shelves))
+    }
+    function stepShelves(by) {
+        const shelves = bookshelf.shelves + by
+        if (shelves < 1)
+            return
+        if (by > 0 && bookshelf.allInView)
+            say(qsTr("Every shelf is in view"))
+        else if (shelves <= bookshelf.mostShelves)
+            setShelves(shelves)
+    }
+    // The bookshelf stepped back from, every shelf in sight at once: Z, or
+    // the menu, and back to the chosen book's shelf by either, by Escape, or
+    // by choosing a book there. Not kept: the library opens as it was set.
+    property bool overview: false
+    readonly property bool far: shelfView === bookshelf && bookshelf.far
+    function toggleOverview() {
+        if (far) {
+            overview = false
+        } else if (bookshelf.fitUnit(bookshelf.width, bookshelf.height) < bookshelf.near) {
+            overview = true
+        } else {
+            overview = false
+            say(qsTr("Every shelf is in view"))
+        }
+    }
+    function leaveOverview() { overview = false }
+    function openShelf(fromAfar) {
         const book = shelfBook()
-        if (book)
+        if (!book || opening.running)
+            return
+        // From further back, a book is first gone up to, unless asked for outright.
+        if (far && fromAfar !== true) {
+            leaveOverview()
+            return
+        }
+        bookshelf.peeking = -1
+        shelfSearch.text = ""
+        searchOpen = false
+        const shown = shelfView === bookshelf ? bookshelf.currentBook() : shelfView.currentItem
+        if (shown && backend.transition !== "none" && book.exists) {
+            const from = shown.coverPlace(opening)
+            opening.start(book, from.rect, from.angle, from.spine, from.spineRatio)
+        } else {
             backend.openFile(book.path)
+        }
     }
     // Arrows move through the covers as they're laid out, in any direction.
+    // Home, End and the page keys in a pane's list: first, last, or a pane
+    // further on, as in any list.
+    function moveList(view, event) {
+        const rows = Math.max(1, Math.floor(view.height / Math.max(1, view.currentItem ? view.currentItem.height : 1)) - 1)
+        let at = -1
+        if (event.key === Qt.Key_Home) at = 0
+        else if (event.key === Qt.Key_End) at = view.count - 1
+        else if (event.key === Qt.Key_PageDown) at = Math.min(view.count - 1, view.currentIndex + rows)
+        else if (event.key === Qt.Key_PageUp) at = Math.max(0, view.currentIndex - rows)
+        if (at < 0 || view.count === 0) return false
+        view.currentIndex = at
+        view.positionViewAtIndex(at, ListView.Contain)
+        return true
+    }
+    // A grid or list scrolled by the keys shows whole rows from its top, as
+    // a row cut across under the heading looks torn: on to the next row's
+    // start, or back to this one's if the book chosen would go out of sight.
+    function wholeRows(view) {
+        if (view !== shelfGrid && view !== shelfList)
+            return
+        const step = view === shelfGrid ? view.cellHeight : view.rowStep
+        if (!(step > 0))
+            return
+        const over = (view.contentY - view.originY) % step
+        if (over < 1 || over > step - 1)
+            return
+        const item = view.currentItem
+        const on = view.contentY + step - over
+        view.contentY = !item || item.y >= on ? on : view.contentY - over
+    }
+
     function moveShelf(key) {
         const view = shelfView
+        if (view === bookshelf)
+            return bookshelf.move(key, rightToLeft)
         if (view === shelfGrid) {
             const forward = (key === Qt.Key_Right) !== rightToLeft
             if (key === Qt.Key_Left || key === Qt.Key_Right)
@@ -419,6 +654,7 @@ ApplicationWindow {
             view.currentIndex = Math.max(0, Math.min(view.count - 1, view.currentIndex + (key === Qt.Key_Down ? 1 : -1)))
         }
         view.positionViewAtIndex(view.currentIndex, GridView.Contain)
+        wholeRows(view)
     }
 
     // What the text is laid out in, so the backend counts the book's pages
@@ -428,18 +664,12 @@ ApplicationWindow {
 
     // What the footer's right side shows. A PDF or comic has no words to time,
     // so it shows pages or the percent read.
-    readonly property var progressModes: backend.paged ? ["page", "percent", "none"]
-                                                       : ["chapter", "book", "page", "percent", "none"]
+    readonly property var progressModes: backend.paged ? ["page", "percent"] : ["chapter", "book", "page", "percent"]
     readonly property string progressMode: progressModes.indexOf(backend.progressShows) >= 0 ? backend.progressShows
                                          : backend.paged ? "page" : "chapter"
-    function progressName(mode) {
-        return mode === "chapter" ? qsTr("Time left in chapter") : mode === "book" ? qsTr("Time left in book")
-             : mode === "page" ? qsTr("Page number") : mode === "percent" ? qsTr("Percent read") : qsTr("Progress hidden")
-    }
+    // The footer's corner says what it now shows, so there's no word for it besides.
     function nextProgress() {
-        const next = progressModes[(progressModes.indexOf(progressMode) + 1) % progressModes.length]
-        backend.progressShows = next
-        say(progressName(next))
+        backend.progressShows = progressModes[(progressModes.indexOf(progressMode) + 1) % progressModes.length]
     }
     function timeLeft(minutes, inBook) {
         if (minutes <= 1)
@@ -469,13 +699,19 @@ ApplicationWindow {
 
     // A note opens in place; any other link in the book is followed, and a
     // link out of it opens in the browser.
-    function openLink(link) {
+    function openLink(link, peek) {
         const html = backend.note(link)
         if (html !== "")
-            note.show(html, link)
+            note.show(html, link, peek === true)
         else if (backend.followLink(link))
             hintBack()
         else
+            openOutside(link)
+    }
+    // Only the web and mail leave the book: a book can name any address, and
+    // one on this computer or a script is none of its business.
+    function openOutside(link) {
+        if (/^(https?|mailto):/i.test(String(link)))
             Qt.openUrlExternally(link)
     }
     // Back and forward through the places jumps left. A jump says once or
@@ -553,6 +789,19 @@ ApplicationWindow {
         waiting.action()
         turnAnimation.restart()
     }
+    // A flipping page turns about the left of the text, not the window's
+    // edge, so it swings from beside the words like a book's page.
+    readonly property real turnSpine: Math.max(0, backend.paged ? spreadRow.x - view.contentX : prose.x - 24)
+    readonly property real turnLeaf: Math.max(1, turnArea.width - turnSpine)
+    // How far a flipping page has gone over: 0 lying on the right, 1 laid
+    // over onto the left. Turning back, the page comes the other way.
+    readonly property real turnOver: turnDirection > 0 ? turnProgress : 1 - turnProgress
+    // Where the page's free edge falls, from the spine, as it lifts toward
+    // the reader and goes over, so its shadow can start there.
+    function flipReach(over) {
+        const a = over * Math.PI
+        return turnLeaf * Math.cos(a) * 5 / (5 - Math.sin(a))
+    }
     function endTurn() {
         turnKind = ""
         turnProgress = 0
@@ -564,8 +813,15 @@ ApplicationWindow {
         property: "turnProgress"
         from: 0
         to: 1
-        duration: win.turnKind === "flip" ? 420 : win.turnKind === "fade" ? 240 : win.turnKind === "cover" ? 300 : 260
-        easing.type: win.turnKind === "flip" ? Easing.InOutSine : win.turnKind === "fade" ? Easing.InOutQuad : Easing.OutCubic
+        // The book's one motion, and quick: Omarchy's apps keep the interface
+        // still, so a turn reads as the page moving and is over soon. A page
+        // that moves across starts softly, gathers pace and takes its time
+        // landing, on the curve most interfaces move by; a page turned over
+        // or faded keeps an even swing. The times are the usual ones for
+        // something that size moving that far.
+        duration: win.turnKind === "flip" ? 450 : win.turnKind === "fade" ? 220 : win.turnKind === "cover" ? 280 : 250
+        easing.type: win.turnKind === "flip" || win.turnKind === "fade" ? Easing.InOutSine : Easing.BezierSpline
+        easing.bezierCurve: [0.4, 0, 0.2, 1, 1, 1]
         onFinished: win.endTurn()
     }
     // If no frame comes, as when the window is hidden, the page still turns.
@@ -629,11 +885,21 @@ ApplicationWindow {
         if (at < 0)
             return
         prose.select(at, at + backend.query.length)
-        reveal(prose.y + prose.positionToRectangle(at).y - view.height / 3)
+        if (finding)
+            hitShownInBar = true
+        turnToHit()
+    }
+    // Whether a match was turned to while the find bar was last open.
+    property bool hitShownInBar: false
+    // The page of a flowing book that the current match is on.
+    function turnToHit() {
+        if (backend.paged || backend.hitOffset < 0 || backend.hitSection !== backend.section)
+            return
+        reveal(prose.y + prose.positionToRectangle(backend.hitOffset).y)
     }
     function resize(by) {
         if (backend.paged)
-            zoom = by === 0 ? 1 : Math.max(0.5, Math.min(4, zoom * (by > 0 ? 1.2 : 1 / 1.2)))
+            zoom = by === 0 ? 1 : Math.max(0.5, Math.min(6, zoom * (by > 0 ? 1.2 : 1 / 1.2)))
         else
             backend.textScale = by === 0 ? 1.5 : Math.round((backend.textScale + 0.1 * by) * 10) / 10
     }
@@ -661,7 +927,11 @@ ApplicationWindow {
         const max = view.contentHeight - view.height
         if (max <= 0)
             return { from: 0, to: 1.0001 }
-        return { from: view.contentY / max, to: Math.min(1.0001, (view.contentY + view.height * 0.9) / max) }
+        // To where the next page begins, not most of a window further: a
+        // page is shorter than the window, and would take the next one's bookmark for its own.
+        const at = pageIndexAt(view.contentY)
+        const next = at + 1 < pageTops.length ? pageTops[at + 1] / max : 1.0001
+        return { from: view.contentY / max, to: Math.min(1.0001, next) }
     }
     readonly property bool bookmarkHere: {
         void view.contentY
@@ -685,22 +955,35 @@ ApplicationWindow {
         const key = name === "pink" ? "magenta" : name
         return theme.colors[key] || theme.accent
     }
+    // On a dark theme a highlight is laid on as a marker pen would: the color
+    // itself, with the words over it in the theme's dark ink, lightened only
+    // where a theme's color is too dark for that ink to read at 4.5:1. On a
+    // light theme, a pale wash of the color under the usual text.
     readonly property var highlightPaint: {
         const paint = {}
         for (const name of ["yellow", "green", "blue", "pink"]) {
             const c = highlightInk(name)
-            // Light enough that the text on it reads at 4.5:1 or better in
-            // every theme Omarchy ships.
-            paint[name] = Qt.tint(theme.background, Qt.rgba(c.r, c.g, c.b, theme.light ? 0.32 : 0.28))
+            if (theme.light) {
+                paint[name] = Qt.tint(theme.background, Qt.rgba(c.r, c.g, c.b, 0.32))
+                continue
+            }
+            let fill = Qt.rgba(c.r, c.g, c.b, 1)
+            for (let i = 0; i < 12 && contrast(theme.background, fill) < 4.5; ++i)
+                fill = Qt.tint(fill, Qt.rgba(1, 1, 1, 0.15))
+            paint[name] = fill
         }
         return paint
     }
+    // The words' color over a highlight: none on a light theme, where the
+    // theme's text stays.
+    readonly property var highlightText: theme.light ? ({}) : ({ yellow: theme.background, green: theme.background,
+                                                                 blue: theme.background, pink: theme.background })
     // On a PDF's or comic's page, which is paper whatever the theme: the colors
     // themselves, laid over the page.
     readonly property var highlightInks: ({ yellow: highlightInk("yellow"), green: highlightInk("green"),
                                             blue: highlightInk("blue"), pink: highlightInk("pink") })
     property string lastHighlightColor: "yellow"
-    function paintHighlights() { backend.paintHighlights(prose.textDocument, highlightPaint) }
+    function paintHighlights() { backend.paintHighlights(prose.textDocument, highlightPaint, highlightText, theme.accent) }
     // A selection made with the mouse, or a highlight clicked: the bar offers
     // what can be done with it.
     function showSelectionBar(existing) {
@@ -740,6 +1023,37 @@ ApplicationWindow {
             return backend.pageText(selectionBar.page, a.x, a.y, a.width, a.height)
         }
         return prose.selectedText
+    }
+    // Where a highlight ends in the text: just after its last letter, on
+    // that letter's line, where its note's card points.
+    function highlightEnd(h) {
+        const last = prose.positionToRectangle(Math.max(h.start, h.end - 1))
+        const end = prose.positionToRectangle(h.end)
+        return end.y === last.y ? Qt.rect(end.x, last.y, 1, last.height)
+                                : Qt.rect(last.x + last.height * 0.45, last.y, 1, last.height)
+    }
+    // The highlight with a note under the pointer, which the note's card
+    // shows while the pointer rests there; -1 for none.
+    property int hoveredNote: -1
+    function hoverHighlight(point) {
+        let found = -1
+        if (point && !backend.paged) {
+            const at = prose.positionAt(point.x, point.y)
+            const r = prose.positionToRectangle(at)
+            const i = backend.highlightAt(at)
+            if (i >= 0 && point.y >= r.y && point.y <= r.y + r.height && backend.highlights[i].note !== "")
+                found = i
+        }
+        if (found === hoveredNote)
+            return
+        hoveredNote = found
+        if (found >= 0 && !(note.visible && !note.peek)) {
+            highlightPeek.restart()
+        } else {
+            highlightPeek.stop()
+            if (note.visible && note.peek && note.highlight >= 0)
+                noteUnpeek.restart()
+        }
     }
     function highlightSelection(color) {
         lastHighlightColor = color
@@ -799,24 +1113,50 @@ ApplicationWindow {
             if (sheets.itemAt(i))
                 sheets.itemAt(i).clearSelection()
     }
-    function say(text) {
+    function say(text, undo) {
         toast = text
+        win.undo = undo || null
+        toastTimer.interval = undo ? 8000 : 4000
         toastTimer.restart()
     }
+    function undoLast() {
+        const undo = win.undo
+        if (!undo)
+            return
+        win.undo = null
+        toast = ""
+        toastTimer.stop()
+        undo()
+    }
     function startFinding() {
+        hitShownInBar = false
         finding = true
         findField.text = backend.query
         findField.selectAll()
         findField.forceActiveFocus()
     }
+    // Escape puts the bar away and gives the keys back to the page; the
+    // matches stay, for N and Shift+N to go through, until Escape again.
     function stopFinding() {
         finding = false
-        backend.clearSearch()
         prose.deselect()
         view.forceActiveFocus()
+        // Without the bar the pages are taller and split anew: a match just
+        // turned to stays in view. One read on from keeps the reader's place.
+        if (hitShownInBar)
+            Qt.callLater(turnToHit)
+        hitShownInBar = false
+    }
+    function forgetMatches() {
+        backend.clearSearch()
+        prose.deselect()
     }
     function leave() {
-        if (chosenLink)
+        if (opening.running && !opening.closing)
+            opening.wantsBack = true
+        else if (note.visible && note.peek)
+            note.close()
+        else if (chosenLink)
             letLinkGo()
         else if (panelView)
             setPanelView(false)
@@ -824,13 +1164,47 @@ ApplicationWindow {
             backend.dismissError()
         else if (finding)
             stopFinding()
+        else if (backend.open && backend.query !== "")
+            forgetMatches()
+        else if (!backend.open && (searchOpen || shelfSearch.text !== ""))
+            closeShelfFind()
+        else if (!backend.open && far)
+            leaveOverview()
         else if (win.visibility === Window.FullScreen)
             win.showNormal()
         else if (backend.open)
+            closeBook()
+    }
+    // A book goes back to the library as it came, to its place on the
+    // shelf or among the covers or in the list, unless pages are set to
+    // change at once.
+    function closeBook() {
+        const path = backend.path
+        const book = backend.library.find(b => b.path === path)
+        if (!book || backend.transition === "none"
+                || !opening.close(book, () => {
+                       // The book's place once the library has it again:
+                       // chosen, and in sight.
+                       const at = win.shelf.findIndex(b => b.path === path)
+                       if (at < 0)
+                           return null
+                       if (shelfView === bookshelf) {
+                           bookshelf.currentIndex = at
+                           bookshelf.showNow(at)
+                           const shown = bookshelf.currentBook()
+                           return shown ? shown.coverPlace(opening) : null
+                       }
+                       shelfView.currentIndex = at
+                       shelfView.positionViewAtIndex(at, shelfView === shelfGrid ? GridView.Contain : ListView.Contain)
+                       shelfView.forceLayout()
+                       const shown = shelfView.currentItem
+                       return shown ? shown.coverPlace(opening) : null
+                   }))
             backend.close()
     }
 
-    Timer { id: toastTimer; interval: 1600; onTriggered: win.toast = "" }
+    // Long enough to read, as Omacut's and Signed's status lines give it.
+    Timer { id: toastTimer; interval: 4000; onTriggered: { win.toast = ""; win.undo = null } }
 
     Connections {
         target: backend
@@ -839,16 +1213,10 @@ ApplicationWindow {
         // for it, a jump to a chapter's start landed as far down as the place left.
         function onBookChanged() {
             win.restoring = true; win.panelView = false; win.zoom = 1; win.finding = false; win.screenStarted = Date.now(); Qt.callLater(win.restore)
-            // The contents sidebar comes back with the next book, as it was left.
-            if (backend.open) {
-                if (backend.sidebar)
-                    Qt.callLater(contents.open)
-                // Both, where they fit; the notebook waits for room otherwise.
-                if (backend.notebookShown && (!backend.sidebar || win.roomForBoth))
-                    Qt.callLater(notebook.open)
-                else if (backend.notebookShown)
-                    notebook.bumped = true
-            } else {
+            // A book opened some other way goes back to its shelf up close.
+            if (backend.open)
+                win.overview = false
+            if (!backend.open) {
                 contents.close()
                 notebook.close()
             }
@@ -864,22 +1232,29 @@ ApplicationWindow {
         function onPasswordChanged() { if (backend.passwordFor !== "") passwordDialog.open() }
     }
 
-    Shortcut { sequence: "?"; enabled: !win.busy || help.opened; onActivated: help.opened ? help.close() : help.open() }
+    Shortcut { sequence: "?"; enabled: !win.busy; onActivated: help.open() }
     Shortcut { sequence: "Q"; enabled: !win.busy; onActivated: Qt.quit() }
     Shortcut { sequence: "O"; enabled: !win.busy; onActivated: backend.pickFile() }
     Shortcut { sequence: "F"; enabled: !win.busy; onActivated: win.visibility === Window.FullScreen ? win.showNormal() : win.showFullScreen() }
-    Shortcut { sequence: "Escape"; enabled: !win.busy; onActivated: win.leave() }
+    Shortcut {
+        sequence: "Escape"
+        // And while a book opens, to take it back once it has.
+        enabled: !win.busy || (opening.running && !opening.closing)
+        onActivated: win.leave()
+    }
     Shortcut { sequences: [StandardKey.Copy]; enabled: backend.open; onActivated: win.copy() }
 
-    Shortcut { sequences: ["Space", "PgDown"]; enabled: win.reading; onActivated: win.forward() }
-    Shortcut { sequences: ["Shift+Space", "PgUp"]; enabled: win.reading; onActivated: win.backward() }
+    Shortcut { sequences: ["Space"]; enabled: win.reading; onActivated: win.forward() }
+    Shortcut { sequences: ["Shift+Space"]; enabled: win.reading; onActivated: win.backward() }
+    Shortcut { sequences: ["PgDown"]; enabled: win.reading && !win.listKeys; onActivated: win.forward() }
+    Shortcut { sequences: ["PgUp"]; enabled: win.reading && !win.listKeys; onActivated: win.backward() }
     // The arrows turn the way the book reads: a manga's next page is to the left.
     Shortcut { sequence: "Right"; enabled: win.reading; onActivated: win.bookRightToLeft ? win.backward() : win.forward() }
     Shortcut { sequence: "Left"; enabled: win.reading; onActivated: win.bookRightToLeft ? win.forward() : win.backward() }
     Shortcut { sequence: "V"; enabled: win.reading && backend.paged; onActivated: win.setPanelView(!win.panelView) }
     Shortcut {
         sequence: "C"
-        enabled: win.reading && backend.paged
+        enabled: win.reading && backend.paged && !noteList.activeFocus
         onActivated: {
             backend.trimMargins = !backend.trimMargins
             win.say(backend.trimMargins ? qsTr("Margins trimmed") : qsTr("Whole pages"))
@@ -894,12 +1269,14 @@ ApplicationWindow {
             win.say(backend.rightToLeft ? qsTr("Read right to left") : qsTr("Read left to right"))
         }
     }
-    Shortcut { sequences: ["Down", "J"]; enabled: win.reading; onActivated: win.scroll(60) }
-    Shortcut { sequences: ["Up", "K"]; enabled: win.reading; onActivated: win.scroll(-60) }
-    Shortcut { sequence: "]"; enabled: win.reading; onActivated: win.jump(backend.section + win.step, 0) }
-    Shortcut { sequence: "["; enabled: win.reading; onActivated: win.jump(Math.max(0, backend.section - win.step), 0) }
-    Shortcut { sequence: "Home"; enabled: win.reading; onActivated: { win.markJump(); win.jump(0, 0) } }
-    Shortcut { sequence: "End"; enabled: win.reading; onActivated: { win.markJump(); win.jump(backend.sectionCount - 1, 0) } }
+    Shortcut { sequences: ["J"]; enabled: win.reading; onActivated: win.scroll(60) }
+    Shortcut { sequences: ["K"]; enabled: win.reading; onActivated: win.scroll(-60) }
+    Shortcut { sequences: ["Down"]; enabled: win.reading && !win.listKeys; onActivated: win.scroll(60) }
+    Shortcut { sequences: ["Up"]; enabled: win.reading && !win.listKeys; onActivated: win.scroll(-60) }
+    Shortcut { sequence: "]"; enabled: win.reading && backend.section + win.step < backend.sectionCount; onActivated: win.jump(backend.section + win.step, 0) }
+    Shortcut { sequence: "["; enabled: win.reading; onActivated: win.jump(Math.max(0, backend.section - win.stepBack), 0) }
+    Shortcut { sequence: "Home"; enabled: win.reading && !win.listKeys; onActivated: { win.markJump(); win.jump(0, 0) } }
+    Shortcut { sequence: "End"; enabled: win.reading && !win.listKeys; onActivated: { win.markJump(); win.jump(backend.sectionCount - 1, 0) } }
     Shortcut { sequence: "B"; enabled: win.reading; onActivated: win.toggleBookmark() }
     // Highlights the words chosen with the mouse, in the color used last.
     Shortcut {
@@ -927,15 +1304,15 @@ ApplicationWindow {
             }
         }
     }
-    Shortcut { sequence: "Tab"; enabled: win.reading && !backend.paged; onActivated: win.chooseLink(1) }
-    Shortcut { sequences: ["Backtab", "Shift+Backtab", "Shift+Tab"]; enabled: win.reading && !backend.paged; onActivated: win.chooseLink(-1) }
-    Shortcut { sequences: ["Return", "Enter"]; enabled: win.reading && win.chosenLink !== null; onActivated: win.openChosenLink() }
+    Shortcut { sequence: "Tab"; enabled: win.reading && !backend.paged && !win.listKeys; onActivated: win.chooseLink(1) }
+    Shortcut { sequences: ["Backtab", "Shift+Backtab", "Shift+Tab"]; enabled: win.reading && !backend.paged && !win.listKeys; onActivated: win.chooseLink(-1) }
+    Shortcut { sequences: ["Return", "Enter"]; enabled: win.reading && win.chosenLink !== null && !win.listKeys; onActivated: win.openChosenLink() }
     Shortcut { sequences: ["Backspace", "Alt+Left"]; enabled: win.reading && backend.canGoBack; onActivated: win.goBack() }
     Shortcut { sequences: ["Shift+Backspace", "Alt+Right"]; enabled: win.reading && backend.canGoForward; onActivated: win.goForward() }
-    Shortcut { sequence: "T"; enabled: backend.open && (!win.busy || contents.visible || notebook.visible); onActivated: contents.toggle() }
-    Shortcut { sequence: "Ctrl+N"; enabled: backend.open && (!win.busy || contents.visible || notebook.visible); onActivated: notebook.toggle() }
+    Shortcut { sequence: "T"; enabled: backend.open && !win.busy; onActivated: contents.open() }
+    Shortcut { sequence: "Ctrl+N"; enabled: backend.open && !win.busy; onActivated: notebook.open() }
     Shortcut { sequence: "G"; enabled: win.reading; onActivated: skim.open() }
-    Shortcut { sequences: ["/", StandardKey.Find]; enabled: win.shelfKeys && backend.library.length > 0; onActivated: shelfSearch.forceActiveFocus() }
+    Shortcut { sequences: ["/", StandardKey.Find]; enabled: win.shelfKeys && backend.library.length > 0; onActivated: { win.searchOpen = true; shelfSearch.forceActiveFocus() } }
     Shortcut { sequences: ["/", StandardKey.Find]; enabled: backend.open && settled && !help.opened && !contents.visible && !notebook.visible && !skim.visible; onActivated: win.startFinding() }
     Shortcut { sequences: ["N", StandardKey.FindNext]; enabled: win.reading && backend.hitCount > 0; onActivated: backend.nextHit() }
     Shortcut { sequences: ["Shift+N", StandardKey.FindPrevious]; enabled: win.reading && backend.hitCount > 0; onActivated: backend.previousHit() }
@@ -955,26 +1332,40 @@ ApplicationWindow {
 
     // The library: arrows through the books, Enter to open, Delete to
     // forget, M to mark read, S for the order, V for covers or a list, Tab
-    // for which books, / to search.
+    // for which books, T for books, comics or documents, / to search.
     Shortcut { sequence: "Down"; enabled: win.shelfKeys; onActivated: win.moveShelf(Qt.Key_Down) }
     Shortcut { sequence: "Up"; enabled: win.shelfKeys; onActivated: win.moveShelf(Qt.Key_Up) }
     Shortcut { sequence: "Left"; enabled: win.shelfKeys; onActivated: win.moveShelf(Qt.Key_Left) }
     Shortcut { sequence: "Right"; enabled: win.shelfKeys; onActivated: win.moveShelf(Qt.Key_Right) }
     Shortcut { sequences: ["Return", "Enter"]; enabled: win.shelfKeys && win.shelf.length > 0; onActivated: win.openShelf() }
-    Shortcut { sequence: "Delete"; enabled: win.shelfKeys && win.shelf.length > 0; onActivated: backend.forgetPath(win.shelfBook().path) }
+    Shortcut { sequence: "Delete"; enabled: win.shelfKeys && win.shelf.length > 0; onActivated: win.forget(win.shelfBook()) }
     Shortcut {
         sequence: "M"
         enabled: win.shelfKeys && win.shelf.length > 0
         onActivated: {
+            // Read before the change: the book is the library's own entry,
+            // and reads as changed once it is.
             const book = win.shelfBook()
-            backend.setFinished(book.path, !book.finished)
-            win.say(book.finished ? qsTr("Not finished") : qsTr("Finished"))
+            const finished = !book.finished
+            backend.setFinished(book.path, finished)
+            win.say(finished ? qsTr("Finished") : qsTr("Not finished"))
         }
     }
+    Shortcut { sequences: [StandardKey.Undo]; enabled: win.shelfKeys && win.undo !== null; onActivated: win.undoLast() }
     Shortcut { sequence: "S"; enabled: win.shelfKeys; onActivated: win.nextSort() }
-    Shortcut { sequence: "V"; enabled: win.shelfKeys; onActivated: backend.libraryView = backend.libraryView === "grid" ? "list" : "grid" }
+    Shortcut { sequence: "V"; enabled: win.shelfKeys; onActivated: win.nextView() }
+    Shortcut { sequence: "L"; enabled: win.shelfKeys && win.shelfView === bookshelf; onActivated: win.nextSpine() }
+    Shortcut { sequence: "Z"; enabled: win.shelfKeys && win.shelfView === bookshelf; onActivated: win.toggleOverview() }
+    Shortcut { sequence: "-"; enabled: win.shelfKeys && win.shelfView === bookshelf; onActivated: win.stepShelves(1) }
+    Shortcut { sequences: ["+", "="]; enabled: win.shelfKeys && win.shelfView === bookshelf; onActivated: win.stepShelves(-1) }
+    Shortcut {
+        sequence: "0"
+        enabled: win.shelfKeys && win.shelfView === bookshelf
+        onActivated: win.setShelves(bookshelf.usualShelves)
+    }
     Shortcut { sequence: "Tab"; enabled: win.shelfKeys; onActivated: win.nextFilter(1) }
     Shortcut { sequences: ["Backtab", "Shift+Backtab", "Shift+Tab"]; enabled: win.shelfKeys; onActivated: win.nextFilter(-1) }
+    Shortcut { sequence: "T"; enabled: win.shelfKeys && win.libraryTypes.length > 1; onActivated: win.nextType() }
 
     // Right-to-left languages mirror the window; the Translator sets the
     // application's layout direction.
@@ -983,6 +1374,22 @@ ApplicationWindow {
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
         enabled: win.settled
+        // On a shelf, Space held takes the chosen book out to look at, and
+        // letting go puts it back. Here, as every key comes up through this,
+        // wherever the focus was left.
+        Keys.onPressed: event => {
+            if (event.key === Qt.Key_Space && win.shelfView === bookshelf && win.shelfKeys) {
+                if (!event.isAutoRepeat)
+                    bookshelf.peeking = bookshelf.currentIndex
+                event.accepted = true
+            }
+        }
+        Keys.onReleased: event => {
+            if (event.key === Qt.Key_Space && !event.isAutoRepeat && bookshelf.peeking >= 0) {
+                bookshelf.peeking = -1
+                event.accepted = true
+            }
+        }
         opacity: win.settled ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: 100 } }
 
@@ -994,24 +1401,57 @@ ApplicationWindow {
             // a grid of covers or a list, in the order and with the books chosen.
             Item {
                 objectName: "library"
+                // On the shelf the window is the bookcase: wall to wall, its
+                // title on the case's top board, the bar over the lowest shelf.
+                readonly property bool cased: win.shelfView === bookshelf
 
                 ColumnLayout {
+                    id: libraryColumn
                     anchors.fill: parent
-                    anchors.topMargin: 40
-                    anchors.bottomMargin: 16
-                    anchors.leftMargin: Math.max(24, (parent.width - 1080) / 2)
+                    anchors.topMargin: parent.cased ? 0 : 40
+                    anchors.bottomMargin: parent.cased ? 0 : 16 + (shelfFindBar.visible ? shelfFindBar.height : 0)
+                    anchors.leftMargin: parent.cased ? 0 : Math.max(24, (parent.width - 1080) / 2)
                     anchors.rightMargin: anchors.leftMargin
-                    spacing: 14
+                    spacing: parent.cased ? 0 : 14
                     visible: backend.library.length > 0
 
-                    RowLayout {
+                    // The title, and on the shelf the case's top board it's on.
+                    Rectangle {
+                        objectName: "caseTop"
+                        readonly property bool cased: libraryColumn.parent.cased
                         Layout.fillWidth: true
+                        // On the shelf, nothing but the books: the case is the title.
+                        visible: !cased
+                        implicitHeight: titleRow.implicitHeight
+                        color: "transparent"
+                    RowLayout {
+                        id: titleRow
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
                         spacing: 16
                         Label {
                             horizontalAlignment: Text.AlignLeft
                             text: qsTr("Library")
                             font.pixelSize: win.uiSize * 2
                             font.bold: true
+                        }
+                        // Not every book, with the bar that says so put away: which
+                        // ones, a click away from the bar to choose others.
+                        Label {
+                            objectName: "shelfShowing"
+                            Layout.alignment: Qt.AlignBaseline
+                            visible: win.showingName !== "" && !shelfFindBar.visible && backend.library.length > 0
+                            text: win.showingName
+                            color: showingArea.containsMouse ? theme.foreground : theme.accent
+                            font.pixelSize: Math.round(win.uiSize * 1.3)
+                            MouseArea {
+                                id: showingArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: { win.searchOpen = true; shelfSearch.forceActiveFocus() }
+                            }
                         }
                         // Time spent reading, and books finished, once there's any.
                         Label {
@@ -1028,64 +1468,8 @@ ApplicationWindow {
                                    stats.finishedThisYear > 0 ? qsTr("%Ln finished this year", "", stats.finishedThisYear) : ""]
                                   .filter(t => t !== "").join("  ·  ")
                         }
-                        TextField {
-                            id: shelfSearch
-                            objectName: "shelfSearch"
-                            Layout.preferredWidth: 240
-                            placeholderText: qsTr("Search titles and authors")
-                            Material.roundedScale: theme.radius
-                            Keys.onEscapePressed: { text = ""; library.forceActiveFocus() }
-                            Keys.onDownPressed: library.forceActiveFocus()
-                            Keys.onReturnPressed: { library.forceActiveFocus(); win.openShelf() }
-                        }
                     }
-                    // Which books, in which order, and how they're shown.
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 6
-                        Repeater {
-                            model: [{ key: "all", label: qsTr("All") }, { key: "reading", label: qsTr("Reading") },
-                                    { key: "unread", label: qsTr("Not started") }, { key: "finished", label: qsTr("Finished") }]
-                            delegate: Rectangle {
-                                id: chip
-                                required property var modelData
-                                readonly property bool chosen: backend.libraryFilter === modelData.key
-                                Accessible.role: Accessible.RadioButton
-                                Accessible.name: chipLabel.text
-                                Accessible.checked: chosen
-                                Accessible.onPressAction: backend.libraryFilter = modelData.key
-                                implicitWidth: chipLabel.implicitWidth + 24
-                                implicitHeight: Math.round(win.uiSize * 2.1)
-                                radius: Math.min(4, theme.radius)
-                                color: chosen ? theme.accent : "transparent"
-                                border.color: chosen ? "transparent" : theme.colors.selection
-                                Label {
-                                    id: chipLabel
-                                    anchors.centerIn: parent
-                                    text: chip.modelData.label + "  " + win.number(win.countIn(chip.modelData.key))
-                                    color: chip.chosen ? theme.accentForeground : theme.foreground
-                                }
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: backend.libraryFilter = chip.modelData.key
-                                }
-                            }
-                        }
-                        Item { Layout.fillWidth: true }
-                        Label {
-                            objectName: "shelfOrder"
-                            color: win.muted
-                            text: qsTr("S: %1").arg(win.sortName(backend.librarySort)) + "  ·  "
-                                  + (backend.libraryView === "grid" ? qsTr("V: list") : qsTr("V: covers")) + "  ·  " + qsTr("? for keys")
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: win.nextSort()
-                            }
-                        }
                     }
-
                     // The books shown: a grid of covers, or a list.
                     FocusScope {
                         id: library
@@ -1094,6 +1478,15 @@ ApplicationWindow {
 
                         GridView {
                             id: shelfGrid
+                            // A right click past the books asks for the menu without one.
+                            TapHandler {
+                                acceptedButtons: Qt.RightButton
+                                onTapped: (point, button) => {
+                                    const at = point.position
+                                    if (shelfGrid.indexAt(at.x + shelfGrid.contentX, at.y + shelfGrid.contentY) < 0)
+                                        win.askMenu(-1, shelfGrid, at.x, at.y)
+                                }
+                            }
                             objectName: "shelf"
                             anchors.fill: parent
                             visible: backend.libraryView === "grid"
@@ -1101,19 +1494,35 @@ ApplicationWindow {
                             readonly property int columns: Math.max(2, Math.floor(width / 190))
                             cellWidth: Math.floor(width / columns)
                             cellHeight: Math.round(cellWidth * 1.5) + Math.round(win.uiSize * 4.4)
-                            model: win.shelf
+                            // Room after the last row for it to come to the top
+                            // whole, and a flick settles on a row's start.
+                            bottomMargin: cellHeight > 0 ? height % cellHeight : 0
+                            snapMode: GridView.SnapToRow
+                            // By count, each reading its own entry: the list is new whenever a cover
+                            // or a place is saved, and rebuilding every item would lose a click.
+                            model: win.shelf.length
                             currentIndex: 0
                             highlightMoveDuration: 0
                             keyNavigationEnabled: false
                             ScrollBar.vertical: ScrollBar {}
+                            ScrollSteps {
+                                view: shelfGrid
+                                step: shelfGrid.cellHeight
+                                first: shelfGrid.originY
+                                last: Math.max(first, shelfGrid.originY + shelfGrid.contentHeight + shelfGrid.bottomMargin - shelfGrid.height)
+                            }
 
                             delegate: Item {
                                 id: card
                                 required property int index
-                                required property var modelData
+                                readonly property var modelData: win.shelf[index] || ({})
                                 width: GridView.view.cellWidth
                                 height: GridView.view.cellHeight
                                 readonly property bool current: GridView.isCurrentItem
+                                // Where its cover is, for the opening to take it up from.
+                                function coverPlace(target) {
+                                    return { rect: cardCover.place(target), angle: 0, spine: null, spineRatio: 0 }
+                                }
                                 // Read out as a screen reader meets it: the book, and how far it's read.
                                 Accessible.role: Accessible.ListItem
                                 Accessible.name: win.bookDescription(card.modelData)
@@ -1131,9 +1540,12 @@ ApplicationWindow {
                                     anchors.margins: 12
                                     spacing: 6
                                     BookCover {
+                                        id: cardCover
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: Math.round(width * 1.5)
                                         book: card.modelData
+                                        // Carried off to be read, its place is empty.
+                                        opacity: card.current && opening.away ? 0 : 1
                                     }
                                     Label {
                                         Layout.fillWidth: true
@@ -1154,29 +1566,56 @@ ApplicationWindow {
                                 }
                                 MouseArea {
                                     anchors.fill: parent
-                                    onClicked: shelfGrid.currentIndex = card.index
-                                    onDoubleClicked: backend.openFile(card.modelData.path)
+                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                    onClicked: mouse => {
+                                        shelfGrid.currentIndex = card.index
+                                        if (mouse.button === Qt.RightButton) {
+                                            const at = mapToItem(shelfGrid, mouse.x, mouse.y)
+                                            win.askMenu(card.index, shelfGrid, at.x, at.y)
+                                        }
+                                    }
+                                    onDoubleClicked: mouse => { if (mouse.button === Qt.LeftButton) { shelfGrid.currentIndex = card.index; win.openShelf() } }
                                 }
                             }
                         }
 
                         ListView {
                             id: shelfList
+                            // A right click past the books asks for the menu without one.
+                            TapHandler {
+                                acceptedButtons: Qt.RightButton
+                                onTapped: (point, button) => {
+                                    const at = point.position
+                                    if (shelfList.indexAt(at.x + shelfList.contentX, at.y + shelfList.contentY) < 0)
+                                        win.askMenu(-1, shelfList, at.x, at.y)
+                                }
+                            }
                             objectName: "shelfList"
                             anchors.fill: parent
                             visible: backend.libraryView === "list"
                             clip: true
                             spacing: 2
-                            model: win.shelf
+                            readonly property int rowStep: Math.round(win.uiSize * 5) + spacing
+                            bottomMargin: rowStep > 0 ? (height + spacing) % rowStep : 0
+                            snapMode: ListView.SnapToItem
+                            // By count, each reading its own entry: the list is new whenever a cover
+                            // or a place is saved, and rebuilding every item would lose a click.
+                            model: win.shelf.length
                             currentIndex: 0
                             highlightMoveDuration: 0
                             keyNavigationEnabled: false
                             ScrollBar.vertical: ScrollBar {}
+                            ScrollSteps {
+                                view: shelfList
+                                step: shelfList.rowStep
+                                first: shelfList.originY
+                                last: Math.max(first, shelfList.originY + shelfList.contentHeight + shelfList.bottomMargin - shelfList.height)
+                            }
 
                             delegate: Rectangle {
                                 id: row
                                 required property int index
-                                required property var modelData
+                                readonly property var modelData: win.shelf[index] || ({})
                                 width: ListView.view.width
                                 height: Math.round(win.uiSize * 5)
                                 radius: Math.min(4, theme.radius)
@@ -1185,6 +1624,9 @@ ApplicationWindow {
                                 Accessible.name: win.bookDescription(row.modelData)
                                 Accessible.selected: ListView.isCurrentItem
                                 Accessible.onPressAction: backend.openFile(row.modelData.path)
+                                function coverPlace(target) {
+                                    return { rect: rowCover.place(target), angle: 0, spine: null, spineRatio: 0 }
+                                }
 
                                 RowLayout {
                                     anchors.fill: parent
@@ -1192,10 +1634,12 @@ ApplicationWindow {
                                     anchors.rightMargin: 16
                                     spacing: 14
                                     BookCover {
+                                        id: rowCover
                                         Layout.preferredHeight: row.height - 12
                                         Layout.preferredWidth: Math.round((row.height - 12) / 1.5)
                                         book: row.modelData
                                         small: true
+                                        opacity: row.ListView.isCurrentItem && opening.away ? 0 : 1
                                     }
                                     ColumnLayout {
                                         Layout.fillWidth: true
@@ -1214,37 +1658,509 @@ ApplicationWindow {
                                         Label {
                                             Layout.fillWidth: true
                                             horizontalAlignment: Text.AlignLeft
-                                            text: row.modelData.exists
-                                                  ? (row.modelData.author ? row.modelData.author + " · " : "") + row.modelData.fileName
-                                                  : qsTr("Missing: %1").arg(row.modelData.fileName)
+                                            text: !row.modelData.exists ? qsTr("Missing: %1").arg(row.modelData.fileName)
+                                                  : [row.modelData.author || "",
+                                                     win.sharesTitle(row.modelData) ? row.modelData.fileName : ""]
+                                                    .filter(t => t !== "").join(" · ") || " "
                                             color: win.muted
                                             elide: Text.ElideRight
                                         }
                                     }
                                     Label {
+                                        // Opened but not yet read into, it says so, not "0%".
                                         text: row.modelData.finished ? qsTr("Finished") : !row.modelData.started ? qsTr("New")
+                                              : (row.modelData.progress || 0) < 0.01 ? qsTr("Started")
                                               : win.percent(row.modelData.progress)
                                         color: win.muted
                                     }
                                 }
                                 MouseArea {
                                     anchors.fill: parent
-                                    onClicked: shelfList.currentIndex = row.index
-                                    onDoubleClicked: backend.openFile(row.modelData.path)
+                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                    onClicked: mouse => {
+                                        shelfList.currentIndex = row.index
+                                        if (mouse.button === Qt.RightButton) {
+                                            const at = mapToItem(shelfList, mouse.x, mouse.y)
+                                            win.askMenu(row.index, shelfList, at.x, at.y)
+                                        }
+                                    }
+                                    onDoubleClicked: mouse => { if (mouse.button === Qt.LeftButton) { shelfList.currentIndex = row.index; win.openShelf() } }
                                 }
                             }
                         }
 
-                        // A search or a filter with nothing in it.
+                        Bookshelf {
+                            id: bookshelf
+                            objectName: "bookshelf"
+                            onZoomAsked: by => win.stepShelves(by)
+                            anchors.fill: parent
+                            shelfHeight: backend.shelfHeight
+                            overview: win.overview
+                            moves: backend.transition !== "none"
+                            visible: backend.libraryView === "shelf" || backend.libraryView === "display"
+                            faceOut: backend.libraryView === "display"
+                            fullBleed: true
+                            spineStyle: backend.spineStyle
+                            arrangement: backend.libraryFilter + "|" + win.shownTypes.join(",") + "|" + backend.librarySort + "|" + shelfSearch.text.trim()
+                            footCovered: shelfFindBar.visible
+                            model: win.shelf
+                            onActivated: win.openShelf()
+                            onMenuAsked: (index, x, y) => win.askMenu(index, bookshelf, x, y)
+                        }
+
+                        // The shelf has no heading, so what the keys do there is
+                        // also in a right click: on a book, what's done to it,
+                        // then, anywhere, how the shelf is shown.
+                        Menu {
+                            id: shelfMenu
+                            objectName: "shelfMenu"
+                            property var book: null
+                            readonly property bool forBook: book !== null
+                            // How the spines look is asked only where there are
+                            // spines: a submenu can't be hidden itself, so its item is.
+                            onAboutToShow: {
+                                const spines = backend.libraryView === "shelf" || backend.libraryView === "display"
+                                for (let i = 0; i < count; ++i) {
+                                    const item = itemAt(i)
+                                    if (item && (item.subMenu === spinesMenu || item.subMenu === shelvesMenu)) {
+                                        item.visible = spines
+                                        item.height = spines ? item.implicitHeight : 0
+                                    }
+                                }
+                            }
+                            background: Rectangle {
+                                implicitWidth: 200
+                                color: win.panel
+                                border.color: win.edge
+                                radius: theme.radius
+                            }
+                            MenuItem {
+                                text: qsTr("Open")
+                                visible: shelfMenu.forBook
+                                height: visible ? implicitHeight : 0
+                                // From further back, gone up to and then opened.
+                                onTriggered: {
+                                    win.openShelf(true)
+                                }
+                            }
+                            MenuItem {
+                                text: shelfMenu.book && shelfMenu.book.finished ? qsTr("Mark as not finished") : qsTr("Mark as finished")
+                                visible: shelfMenu.forBook
+                                height: visible ? implicitHeight : 0
+                                onTriggered: {
+                                    const book = shelfMenu.book
+                                    const finished = !book.finished
+                                    backend.setFinished(book.path, finished)
+                                    win.say(finished ? qsTr("Finished") : qsTr("Not finished"))
+                                }
+                            }
+                            MenuItem {
+                                text: qsTr("Forget")
+                                visible: shelfMenu.forBook
+                                height: visible ? implicitHeight : 0
+                                onTriggered: win.forget(shelfMenu.book)
+                            }
+                            MenuSeparator {
+                                visible: shelfMenu.forBook
+                                height: visible ? implicitHeight : 0
+                            }
+                            MenuItem {
+                                text: qsTr("Find…")
+                                onTriggered: { win.searchOpen = true; shelfSearch.forceActiveFocus() }
+                            }
+                            Menu {
+                                title: qsTr("Show")
+                                background: Rectangle {
+                                    implicitWidth: 200
+                                    color: win.panel
+                                    border.color: win.edge
+                                    radius: theme.radius
+                                }
+                                Repeater {
+                                    model: ["all", "reading", "unread", "finished"]
+                                    delegate: MenuItem {
+                                        required property string modelData
+                                        text: win.filterName(modelData)
+                                        checkable: true
+                                        checked: backend.libraryFilter === modelData
+                                        onTriggered: backend.libraryFilter = modelData
+                                    }
+                                }
+                                // Which of its types the library shows, when it holds more than one.
+                                MenuSeparator {
+                                    visible: win.libraryTypes.length > 1
+                                    height: visible ? implicitHeight : 0
+                                }
+                                Repeater {
+                                    model: win.libraryTypes.length > 1 ? win.libraryTypes : []
+                                    delegate: MenuItem {
+                                        required property string modelData
+                                        text: win.typeName(modelData)
+                                        checkable: true
+                                        checked: win.shownTypes.includes(modelData)
+                                        // The check is the library's to say: the last type shown stays checked.
+                                        onTriggered: { win.toggleType(modelData); checked = Qt.binding(() => win.shownTypes.includes(modelData)) }
+                                    }
+                                }
+                            }
+                            Menu {
+                                title: qsTr("Sort by")
+                                background: Rectangle {
+                                    implicitWidth: 200
+                                    color: win.panel
+                                    border.color: win.edge
+                                    radius: theme.radius
+                                }
+                                Repeater {
+                                    model: ["recent", "title", "author", "progress"]
+                                    delegate: MenuItem {
+                                        required property string modelData
+                                        text: win.sortName(modelData)
+                                        checkable: true
+                                        checked: backend.librarySort === modelData
+                                        onTriggered: win.setSort(modelData)
+                                    }
+                                }
+                            }
+                            Menu {
+                                title: qsTr("View")
+                                background: Rectangle {
+                                    implicitWidth: 200
+                                    color: win.panel
+                                    border.color: win.edge
+                                    radius: theme.radius
+                                }
+                                Repeater {
+                                    model: [{ key: "grid", name: qsTr("Covers") }, { key: "list", name: qsTr("List") },
+                                            { key: "shelf", name: qsTr("Shelf") }, { key: "display", name: qsTr("Covers on a shelf") }]
+                                    delegate: MenuItem {
+                                        required property var modelData
+                                        text: modelData.name
+                                        checkable: true
+                                        checked: backend.libraryView === modelData.key
+                                        onTriggered: backend.libraryView = modelData.key
+                                    }
+                                }
+                            }
+                            Menu {
+                                id: spinesMenu
+                                title: qsTr("Spines")
+                                background: Rectangle {
+                                    implicitWidth: 200
+                                    color: win.panel
+                                    border.color: win.edge
+                                    radius: theme.radius
+                                }
+                                Repeater {
+                                    model: backend.spineStyles
+                                    delegate: MenuItem {
+                                        required property string modelData
+                                        text: win.spineName(modelData)
+                                        checkable: true
+                                        checked: backend.spineStyle === modelData
+                                        onTriggered: {
+                                            backend.spineStyle = modelData
+                                            win.say(qsTr("Spines: %1").arg(win.spineName(modelData)))
+                                        }
+                                    }
+                                }
+                            }
+                            // How many shelves show at once, or all of them.
+                            Menu {
+                                id: shelvesMenu
+                                objectName: "shelvesMenu"
+                                title: qsTr("Shelves")
+                                background: Rectangle {
+                                    implicitWidth: 200
+                                    color: win.panel
+                                    border.color: win.edge
+                                    radius: theme.radius
+                                }
+                                Repeater {
+                                    model: bookshelf.mostShelves
+                                    delegate: MenuItem {
+                                        required property int index
+                                        text: qsTr("%Ln shelves", "", index + 1)
+                                        checkable: true
+                                        checked: !win.far && bookshelf.perView === index + 1
+                                        onTriggered: { win.setShelves(index + 1); checked = Qt.binding(() => !win.far && bookshelf.perView === index + 1) }
+                                    }
+                                }
+                                MenuSeparator {}
+                                MenuItem {
+                                    text: qsTr("Every shelf")
+                                    checkable: true
+                                    checked: win.far
+                                    // The check is the shelf's to say: one all in view stays as it is.
+                                    onTriggered: { win.toggleOverview(); checked = Qt.binding(() => win.far) }
+                                }
+                            }
+                            MenuSeparator {}
+                            MenuItem {
+                                text: qsTr("Open a book…")
+                                onTriggered: backend.pickFile()
+                            }
+                            MenuItem {
+                                text: qsTr("Keyboard shortcuts")
+                                onTriggered: help.open()
+                            }
+                            onClosed: if (!win.searchOpen) library.forceActiveFocus()
+                        }
+
+                        // A search or a filter with nothing in it: on the shelf, on
+                        // the wall where its books would stand, clear of the boards.
                         Label {
-                            anchors.centerIn: parent
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: bookshelf.visible ? Math.round(bookshelf.floorOf(0) - bookshelf.bookHeight / 2 - height / 2)
+                                                 : Math.round((parent.height - height) / 2)
                             width: Math.min(parent.width - 48, 420)
                             visible: win.shelf.length === 0
                             horizontalAlignment: Text.AlignHCenter
                             wrapMode: Text.Wrap
                             color: win.muted
-                            text: shelfSearch.text.trim() !== "" ? qsTr("No books match “%1”.").arg(shelfSearch.text.trim())
-                                                                 : qsTr("No books here yet.")
+                            // With types hidden, saying so, as it may be why.
+                            text: (shelfSearch.text.trim() !== "" ? qsTr("No books match “%1”.").arg(shelfSearch.text.trim())
+                                 : backend.libraryFilter === "reading" ? qsTr("Nothing you're reading just now.")
+                                 : backend.libraryFilter === "unread" ? qsTr("Every book here has been started.")
+                                 : backend.libraryFilter === "finished" ? qsTr("No books finished yet.")
+                                 : qsTr("No books here yet."))
+                                 + (win.typesHidden ? " " + qsTr("Showing only: %1.").arg(win.typesName) : "")
+                        }
+                    }
+                }
+
+                // On the shelf, with no title to say it, which books it holds when
+                // not every one: a tag in the corner, the bar a click away.
+                Rectangle {
+                    objectName: "shelfShowingTag"
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    anchors.margins: 16
+                    z: 2
+                    visible: parent.cased && win.showingName !== "" && !shelfFindBar.visible && backend.library.length > 0
+                    implicitWidth: tagLabel.implicitWidth + 24
+                    implicitHeight: Math.round(win.uiSize * 2.2)
+                    radius: height / 2
+                    color: tagArea.containsMouse ? theme.accent : win.panel
+                    border.color: theme.accent
+                    Label {
+                        id: tagLabel
+                        anchors.centerIn: parent
+                        text: win.showingName + "  " + win.number(win.shelf.length)
+                        color: tagArea.containsMouse ? theme.accentForeground : theme.accent
+                    }
+                    MouseArea {
+                        id: tagArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: { win.searchOpen = true; shelfSearch.forceActiveFocus() }
+                    }
+                }
+
+                // Searching the library, as a book is searched, and which books
+                // and in what order: / brings the bar up along the foot, the shelf
+                // narrows as words are typed or a filter is chosen, Enter opens
+                // the book chosen, Escape puts the bar away.
+                Rectangle {
+                    id: shelfFindBar
+                    objectName: "shelfFindBar"
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: shelfFindRow.implicitHeight + 16
+                    visible: backend.library.length > 0 && (win.searchOpen || shelfSearch.text !== "" || sortMenu.visible)
+                    color: win.panel
+                    // Over the lowest shelf, it casts a little shadow up the books.
+                    Rectangle {
+                        anchors.bottom: parent.top
+                        width: parent.width
+                        height: 10
+                        visible: win.shelfView === bookshelf
+                        gradient: Gradient {
+                            GradientStop { position: 0; color: "transparent" }
+                            GradientStop { position: 1; color: Qt.rgba(0, 0, 0, 0.3) }
+                        }
+                    }
+
+                    RowLayout {
+                        id: shelfFindRow
+                        anchors.fill: parent
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 16
+                        spacing: 16
+
+                        FindField {
+                            id: shelfSearch
+                            objectName: "shelfSearch"
+                            // Less of it on a narrow window, so the filters and order still fit.
+                            Layout.preferredWidth: win.width < 760 ? 140 : 300
+                            Layout.minimumWidth: 140
+                            placeholder: qsTr("Search titles and authors")
+                            Keys.onEscapePressed: win.closeShelfFind()
+                            // Tab and Shift+Tab step through the filters here as on the shelf.
+                            // Some keyboards send Shift+Tab as Tab with Shift held.
+                            Keys.onTabPressed: event => win.nextFilter(event.modifiers & Qt.ShiftModifier ? -1 : 1)
+                            Keys.onBacktabPressed: win.nextFilter(-1)
+                            Keys.onDownPressed: library.forceActiveFocus()
+                            Keys.onReturnPressed: { library.forceActiveFocus(); win.openShelf() }
+                            Keys.onEnterPressed: { library.forceActiveFocus(); win.openShelf() }
+                        }
+                        Label {
+                            id: shelfFindStatus
+                            objectName: "shelfFindStatus"
+                            Layout.maximumWidth: implicitWidth
+                            Layout.fillWidth: true
+                            color: win.muted
+                            font.family: win.mono
+                            font.pixelSize: win.figureSize
+                            elide: Text.ElideRight
+                            text: shelfSearch.text.trim() === "" ? ""
+                                : win.shelf.length === 0 ? qsTr("No matches")
+                                : qsTr("%Ln books", "", win.shelf.length)
+                        }
+                        // The filters, as words: the one chosen in full ink, underlined,
+                        // with how many books it holds; the others quiet.
+                        Label {
+                            visible: shelfFindStatus.text !== ""
+                            text: "·"
+                            color: win.muted
+                        }
+                        Row {
+                            spacing: Math.round(win.uiSize * 1.4)
+                            Repeater {
+                                model: ["all", "reading", "unread", "finished"].map(key => ({ key: key, label: win.filterName(key) }))
+                                delegate: Item {
+                                    id: chip
+                                    required property var modelData
+                                    readonly property bool chosen: backend.libraryFilter === modelData.key
+                                    Accessible.role: Accessible.RadioButton
+                                    Accessible.name: chip.modelData.label
+                                    Accessible.checked: chosen
+                                    Accessible.onPressAction: backend.libraryFilter = modelData.key
+                                    implicitWidth: chipLabel.implicitWidth
+                                    implicitHeight: Math.round(win.uiSize * 2.1)
+                                    Label {
+                                        id: chipLabel
+                                        anchors.centerIn: parent
+                                        text: chip.chosen && chip.modelData.key !== "all"
+                                              ? chip.modelData.label + "  " + win.number(win.countIn(chip.modelData.key))
+                                              : chip.modelData.label
+                                        color: chip.chosen || chipArea.containsMouse ? theme.foreground : win.muted
+                                    }
+                                    Rectangle {
+                                        anchors.left: chipLabel.left
+                                        anchors.right: chipLabel.right
+                                        anchors.top: chipLabel.bottom
+                                        anchors.topMargin: 3
+                                        height: 2
+                                        radius: 1
+                                        color: theme.accent
+                                        visible: chip.chosen
+                                    }
+                                    MouseArea {
+                                        id: chipArea
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: backend.libraryFilter = chip.modelData.key
+                                    }
+                                }
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
+                        // The order, as a menu that shows every choice, and the types
+                        // shown; S and T still step through them, as ? says.
+                        Rectangle {
+                            id: sortButton
+                            objectName: "shelfOrder"
+                            implicitWidth: sortRow.implicitWidth + 20
+                            implicitHeight: Math.round(win.uiSize * 2.1)
+                            radius: Math.min(4, theme.radius)
+                            color: "transparent"
+                            Accessible.role: Accessible.ButtonMenu
+                            Accessible.name: qsTr("Sort by: %1").arg(win.sortName(backend.librarySort))
+                            Accessible.onPressAction: sortMenu.open()
+                            Row {
+                                id: sortRow
+                                anchors.centerIn: parent
+                                spacing: 8
+                                Label {
+                                    id: sortLabel
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    // And the types shown, when some are hidden: the menu holds both.
+                                    text: win.sortName(backend.librarySort) + (win.typesHidden ? "  ·  " + win.typesName : "")
+                                    color: sortArea.containsMouse || sortMenu.visible ? theme.foreground : win.muted
+                                }
+                                // A chevron, pointing at the menu above.
+                                Canvas {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 9
+                                    height: 5
+                                    readonly property color ink: win.muted
+                                    onInkChanged: requestPaint()
+                                    onPaint: {
+                                        const g = getContext("2d")
+                                        g.reset()
+                                        g.strokeStyle = ink
+                                        g.lineWidth = 1.5
+                                        g.lineCap = "round"
+                                        g.lineJoin = "round"
+                                        g.beginPath()
+                                        g.moveTo(1, height - 1)
+                                        g.lineTo(width / 2, 1)
+                                        g.lineTo(width - 1, height - 1)
+                                        g.stroke()
+                                    }
+                                }
+                            }
+                            MouseArea {
+                                id: sortArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: sortMenu.visible ? sortMenu.close() : sortMenu.open()
+                            }
+                            Menu {
+                                id: sortMenu
+                                objectName: "sortMenu"
+                                // At the window's foot, it opens upward.
+                                y: -height - 4
+                                x: parent.width - width
+                                background: Rectangle {
+                                    implicitWidth: 180
+                                    color: win.panel
+                                    border.color: win.edge
+                                    radius: theme.radius
+                                }
+                                Repeater {
+                                    model: ["recent", "title", "author", "progress"]
+                                    delegate: MenuItem {
+                                        required property string modelData
+                                        text: win.sortName(modelData)
+                                        checkable: true
+                                        checked: backend.librarySort === modelData
+                                        onTriggered: win.setSort(modelData)
+                                    }
+                                }
+                                // Which of its types the library shows, when it holds more than one.
+                                MenuSeparator {
+                                    visible: win.libraryTypes.length > 1
+                                    height: visible ? implicitHeight : 0
+                                }
+                                Repeater {
+                                    model: win.libraryTypes.length > 1 ? win.libraryTypes : []
+                                    delegate: MenuItem {
+                                        required property string modelData
+                                        text: win.typeName(modelData)
+                                        checkable: true
+                                        checked: win.shownTypes.includes(modelData)
+                                        // The check is the library's to say: the last type shown stays checked.
+                                        onTriggered: { win.toggleType(modelData); checked = Qt.binding(() => win.shownTypes.includes(modelData)) }
+                                    }
+                                }
+                                onClosed: shelfSearch.forceActiveFocus()
+                            }
                         }
                     }
                 }
@@ -1272,29 +2188,21 @@ ApplicationWindow {
                         color: win.muted
                         wrapMode: Text.Wrap
                     }
-                    Button {
+                    // The family's own button, drawn in the theme's accent.
+                    DialogButton {
                         id: openButton
                         Layout.alignment: Qt.AlignHCenter
                         text: qsTr("Open…")
-                        highlighted: true
-                        Material.roundedScale: theme.radius
+                        primary: true
                         focusPolicy: Qt.NoFocus
                         onClicked: backend.pickFile()
-                        // A highlighted button colors its caption by Material's
-                        // own rule, which can't read on every accent.
-                        contentItem: Label {
-                            text: openButton.text
-                            font: openButton.font
-                            color: theme.accentForeground
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                        }
                     }
                 }
             }
 
             // The reader: one section at a time, pages drawn or text laid out.
             Item {
+                id: readerPane
                 objectName: "reader"
 
                 // The page in view, on the window's color, so a turn can move
@@ -1303,27 +2211,26 @@ ApplicationWindow {
                 Item {
                     id: turnArea
                     anchors.fill: parent
+                    // A page drawn edge to edge keeps clear of the way back to
+                    // the library above it; a flowing book's own margin has room.
+                    anchors.topMargin: backend.paged ? backTo.height : 0
                     anchors.bottomMargin: statusBar.height + (findBar.visible ? findBar.height : 0)
-                    clip: win.turnKind !== ""
+                    // A page turning over comes toward the reader, and may
+                    // stand a little past the reading area as it does.
+                    clip: win.turnKind !== "" && win.turnKind !== "flip"
 
                     Item {
                         id: stage
                         objectName: "stage"
-                        readonly property bool front: (win.turnKind === "cover" && win.turnDirection > 0)
-                                                      || (win.turnKind === "flip" && win.turnDirection < 0)
+                        readonly property bool front: win.turnKind === "cover" && win.turnDirection > 0
                         anchors.fill: parent
                         z: front ? 1 : 0
-                        // A fade goes out to the window's color and back in.
-                        opacity: win.turnKind === "fade" ? Math.max(0, 2 * win.turnProgress - 1) : 1
+                        // A fade takes the page out and the next one in, with only
+                        // a moment where both are faint, so two pages of words
+                        // barely show through each other and the page never
+                        // stands empty.
+                        opacity: win.turnKind === "fade" ? Math.max(0, Math.min(1, (win.turnProgress - 0.4) / 0.6)) : 1
                         transform: [
-                            // Turning back in a book, the page before swings in from the spine.
-                            Rotation {
-                                origin.x: 0
-                                origin.y: stage.height / 2
-                                distanceToPlane: 3 * stage.width
-                                axis { x: 0; y: 1; z: 0 }
-                                angle: win.turnKind === "flip" && win.turnDirection < 0 ? -90 * (1 - win.turnProgress) : 0
-                            },
                             Translate {
                                 x: win.turnKind === "slide" ? win.turnSide * stage.width * (1 - win.turnProgress)
                                  : win.turnKind === "cover" && win.turnDirection > 0 ? win.turnSide * stage.width * (1 - win.turnProgress) : 0
@@ -1340,7 +2247,7 @@ ApplicationWindow {
                         // the page after is hidden behind the page's color.
                         QtObject {
                             id: lineCover
-                            readonly property real top: backend.paged ? 0 : prose.margin
+                            readonly property real top: backend.paged ? 0 : prose.y
                             readonly property real bottom: {
                                 if (backend.paged)
                                     return 0
@@ -1373,12 +2280,23 @@ ApplicationWindow {
                             // flowing book's text larger or smaller; a pinch zooms too.
                             WheelHandler {
                                 acceptedModifiers: Qt.ControlModifier
+                                // Qt on Wayland calls every pointer on a seat with a
+                                // touchpad a touchpad, the mouse included.
+                                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                                 target: null
+                                // A step of text size for each notch's worth: a touchpad
+                                // and a finer wheel send a notch in many small parts.
+                                property real turned: 0
                                 onWheel: event => {
-                                    if (backend.paged)
+                                    if (backend.paged) {
                                         win.zoomAt(Math.pow(1.0015, event.angleDelta.y), point.position.x, point.position.y)
-                                    else if (event.angleDelta.y !== 0)
-                                        win.resize(event.angleDelta.y > 0 ? 1 : -1)
+                                        return
+                                    }
+                                    turned += event.angleDelta.y
+                                    while (Math.abs(turned) >= 120) {
+                                        win.resize(turned > 0 ? 1 : -1)
+                                        turned -= turned > 0 ? 120 : -120
+                                    }
                                 }
                             }
                             // The wheel and the touchpad turn a flowing book's pages: a
@@ -1387,26 +2305,35 @@ ApplicationWindow {
                                 acceptedModifiers: Qt.NoModifier
                                 enabled: !backend.paged
                                 target: null
+                                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                                 property real gathered: 0
-                                property double rested: 0
+                                property real notched: 0
+                                property bool swipeTurned: false
                                 onWheel: event => {
-                                    // A mouse wheel's notch turns a page.
-                                    if (event.pixelDelta.y === 0) {
-                                        if (event.angleDelta.y !== 0)
-                                            event.angleDelta.y < 0 ? win.forward() : win.backward()
+                                    // A touchpad's swipe comes in phases, and turns one
+                                    // page once it has gone far enough, however long it goes on.
+                                    if (event.phase !== Qt.NoScrollPhase) {
+                                        if (event.phase === Qt.ScrollBegin) {
+                                            gathered = 0
+                                            swipeTurned = false
+                                        }
+                                        if (swipeTurned)
+                                            return
+                                        gathered += event.pixelDelta.y !== 0 ? event.pixelDelta.y : event.angleDelta.y / 8
+                                        if (Math.abs(gathered) >= 40) {
+                                            gathered < 0 ? win.forward() : win.backward()
+                                            swipeTurned = true
+                                        }
                                         return
                                     }
-                                    // A touchpad's swipe turns one, however long it glides on.
-                                    const now = Date.now()
-                                    if (now - rested < 280) {
-                                        rested = now
-                                        return
-                                    }
-                                    gathered += event.pixelDelta.y
-                                    if (Math.abs(gathered) >= 60) {
-                                        gathered < 0 ? win.forward() : win.backward()
-                                        gathered = 0
-                                        rested = now
+                                    // A mouse wheel's notch turns a page, whole or
+                                    // sent in parts as a finer wheel sends it.
+                                    if (notched * event.angleDelta.y < 0)
+                                        notched = 0
+                                    notched += event.angleDelta.y
+                                    if (Math.abs(notched) >= 120) {
+                                        notched < 0 ? win.forward() : win.backward()
+                                        notched = 0
                                     }
                                 }
                             }
@@ -1420,8 +2347,21 @@ ApplicationWindow {
                                     last = activeScale
                                 }
                             }
-                            onContentYChanged: if (!win.restoring && contentHeight > height)
-                                backend.position = contentY / (contentHeight - height)
+                            // Where the view stood when the place was last taken from
+                            // it. As its size changes the view rounds itself to whole
+                            // pixels, which is not the reader moving: under the find
+                            // bar, where the pages split anew, that would make the
+                            // page shown there the place, and Escape return to the
+                            // page before the one being read.
+                            property real placedY: 0
+                            onContentYChanged: {
+                                if (win.restoring) {
+                                    placedY = contentY
+                                } else if (contentHeight > height && Math.abs(contentY - placedY) >= 1) {
+                                    placedY = contentY
+                                    backend.position = contentY / (contentHeight - height)
+                                }
+                            }
                             onContentHeightChanged: Qt.callLater(win.restore)
                             onHeightChanged: Qt.callLater(win.restore)
                             onWidthChanged: Qt.callLater(win.restore)
@@ -1443,7 +2383,8 @@ ApplicationWindow {
                                 layoutDirection: win.bookRightToLeft ? Qt.RightToLeft : Qt.LeftToRight
                                 visible: backend.paged
                                 x: Math.max(margin, (view.width - width) / 2)
-                                y: margin
+                                // A page shorter than the window, as a wide one is, sits in its middle.
+                                y: Math.max(margin, (view.height - height) / 2)
                                 spacing: 8
 
                                 Repeater {
@@ -1468,7 +2409,7 @@ ApplicationWindow {
                                             const h = backend.highlights[index]
                                             win.showPageSelectionBar(pageSheet, Qt.rect(h.x, h.y, h.width, h.height), index)
                                         }
-                                        onFollow: (target, url) => { if (target >= 0) { win.markJump(); win.jump(target, 0) } else Qt.openUrlExternally(url) }
+                                        onFollow: (target, url) => { if (target >= 0) { win.markJump(); win.jump(target, 0) } else win.openOutside(url) }
                                         onSelectionStarted: {
                                             prose.deselect()
                                             for (let i = 0; i < sheets.count; ++i)
@@ -1487,17 +2428,8 @@ ApplicationWindow {
                                 Accessible.name: backend.chapterLabel || backend.title
                                 readonly property int margin: 40
                                 visible: !backend.paged
-                                // Centered between the panes open beside it, as far as the
-                                // window allows. The text never changes width, and with it
-                                // the page count, so on a narrow window a pane lies over it.
-                                x: {
-                                    // The panes' sides as they are on screen.
-                                    const left = win.rightToLeft ? win.notebookInset : win.contentsInset
-                                    const right = win.rightToLeft ? win.contentsInset : win.notebookInset
-                                    const between = left + (view.width - left - right - width) / 2
-                                    return Math.max(Math.min(between, view.width - width - 16), Math.min(16, (view.width - width) / 2))
-                                }
-                                y: margin
+                                x: (view.width - width) / 2
+                                y: margin + win.pageBalance
                                 width: Math.max(200, Math.min(view.width - 2 * 32, win.readingSize * win.columnChars))
                                 text: backend.text
                                 textFormat: backend.textFormat
@@ -1511,7 +2443,7 @@ ApplicationWindow {
                                 font.pixelSize: win.readingSize
                                 // Noto Serif comes with Omarchy; elsewhere fontconfig finds the
                                 // nearest. The sans is the desktop's own.
-                                font.family: backend.typeface === "serif" ? "Noto Serif" : win.font.family
+                                font.family: backend.typeface === "serif" ? "Noto Serif" : "Noto Sans"
                                 color: theme.foreground
                                 selectionColor: theme.accent
                                 selectedTextColor: theme.accentForeground
@@ -1548,9 +2480,41 @@ ApplicationWindow {
                                     function onChanged() { win.paintHighlights() }
                                 }
                                 onLinkActivated: link => win.openLink(link)
+                                // Resting on a note's number shows the note there,
+                                // for as long as the pointer stays on it or the note.
+                                onLinkHovered: link => {
+                                    if (link !== "" && backend.note(link) !== "" && !note.visible) {
+                                        notePeek.link = link
+                                        notePeek.restart()
+                                    } else if (link === "") {
+                                        notePeek.stop()
+                                        if (note.visible && note.peek)
+                                            noteUnpeek.restart()
+                                    }
+                                }
+                                Timer {
+                                    id: notePeek
+                                    property string link: ""
+                                    interval: 120
+                                    onTriggered: if (prose.hoveredLink === link && !win.busy) win.openLink(link, true)
+                                }
+                                Timer {
+                                    id: noteUnpeek
+                                    // Time to cross from the words to the card.
+                                    interval: 400
+                                    onTriggered: if (note.peek && !note.hovered && prose.hoveredLink === ""
+                                                     && (note.highlight < 0 || win.hoveredNote !== note.highlight)) note.close()
+                                }
 
                                 HoverHandler {
                                     cursorShape: prose.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.IBeamCursor
+                                    onPointChanged: win.hoverHighlight(point.position)
+                                    onHoveredChanged: if (!hovered) win.hoverHighlight(null)
+                                }
+                                Timer {
+                                    id: highlightPeek
+                                    interval: 120
+                                    onTriggered: if (win.hoveredNote >= 0 && !win.busy) note.showHighlight(win.hoveredNote, true)
                                 }
                             }
                         }
@@ -1574,9 +2538,11 @@ ApplicationWindow {
 
                         // A ribbon on a bookmarked page, as on a book's corner.
                         Canvas {
+                            id: ribbon
                             objectName: "bookmarkRibbon"
                             anchors.top: parent.top
                             anchors.right: parent.right
+                            // At the page's corner.
                             anchors.rightMargin: 28
                             width: 14
                             height: 26
@@ -1596,17 +2562,25 @@ ApplicationWindow {
                             }
                             Connections {
                                 target: theme
-                                function onChanged() { parent.requestPaint() }
+                                function onChanged() { ribbon.requestPaint() }
                             }
                         }
 
-                        // Shadow on a page swinging in.
+                        // A page sliding over another casts a narrow shadow just
+                        // past its edge, rather than darkening the page beneath.
                         Rectangle {
-                            anchors.fill: parent
-                            color: "black"
-                            opacity: win.turnKind === "flip" && win.turnDirection < 0 ? 0.4 * (1 - win.turnProgress)
-                                   : win.turnKind === "cover" && win.turnDirection < 0 ? 0.25 * (1 - win.turnProgress) : 0
-                            visible: opacity > 0
+                            id: coverEdgeIn
+                            readonly property bool onLeft: win.turnSide > 0
+                            visible: win.turnKind === "cover" && win.turnDirection > 0
+                            width: 28
+                            height: parent.height
+                            x: onLeft ? -width : parent.width
+                            opacity: 0.35
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0; color: coverEdgeIn.onLeft ? "transparent" : "black" }
+                                GradientStop { position: 1; color: coverEdgeIn.onLeft ? "black" : "transparent" }
+                            }
                         }
                     }
 
@@ -1624,22 +2598,89 @@ ApplicationWindow {
                          : win.turnKind === "cover" && win.turnDirection < 0 ? -win.turnSide * width * win.turnProgress : 0
                         z: stage.front ? 0 : 1
                         textureSize: Qt.size(Math.ceil(width * Screen.devicePixelRatio), Math.ceil(height * Screen.devicePixelRatio))
-                        opacity: win.turnKind === "fade" ? Math.max(0, 1 - 2 * win.turnProgress) : 1
+                        opacity: win.turnKind === "fade" ? Math.max(0, 1 - win.turnProgress / 0.6) : 1
+
+                        // A page sliding over another casts a narrow shadow just
+                        // past its edge, rather than darkening the page beneath.
+                        Rectangle {
+                            id: coverEdgeOut
+                            readonly property bool onLeft: win.turnSide < 0
+                            visible: win.turnKind === "cover" && win.turnDirection < 0
+                            width: 28
+                            height: parent.height
+                            x: onLeft ? -width : parent.width
+                            opacity: 0.35
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0; color: coverEdgeOut.onLeft ? "transparent" : "black" }
+                                GradientStop { position: 1; color: coverEdgeOut.onLeft ? "black" : "transparent" }
+                            }
+                        }
+                    }
+
+                    // The page turning over casts a soft shadow on the page
+                    // beneath, beside its edge, longer the higher it stands.
+                    Rectangle {
+                        visible: win.turnKind === "flip"
+                        z: 1.5
+                        x: win.turnSpine + Math.max(0, win.flipReach(win.turnOver))
+                        width: win.turnLeaf * 0.3 * Math.sin(win.turnOver * Math.PI)
+                        height: parent.height
+                        opacity: 0.45 * Math.sin(win.turnOver * Math.PI)
+                        gradient: Gradient {
+                            orientation: Gradient.Horizontal
+                            GradientStop { position: 0; color: "black" }
+                            GradientStop { position: 1; color: "transparent" }
+                        }
+                    }
+
+                    // The page turning over, from the spine to its edge. Going
+                    // forward it's the page being left; going back, the page
+                    // before, coming over from the left. It lifts toward the
+                    // reader, shows its back as it passes the spine, and is
+                    // gone as it lies down on the other side.
+                    ShaderEffectSource {
+                        id: leaf
+                        objectName: "leaf"
+                        readonly property bool turning: win.turnKind === "flip"
+                        readonly property bool back: win.turnOver > 0.5
+                        visible: turning
+                        sourceItem: turning ? (win.turnDirection > 0 ? snapshot : stage) : null
+                        hideSource: turning
+                        sourceRect: Qt.rect(win.turnSpine, 0, win.turnLeaf, turnArea.height)
+                        x: win.turnSpine
+                        z: 2
+                        width: win.turnLeaf
+                        height: turnArea.height
+                        textureSize: Qt.size(Math.ceil(width * Screen.devicePixelRatio), Math.ceil(height * Screen.devicePixelRatio))
+                        // One page is shown at a time, so there's no page on the
+                        // left for it to land on: it goes as it passes the spine.
+                        opacity: Math.max(0, Math.min(1, 1 - (win.turnOver - 0.5) / 0.22))
                         transform: Rotation {
-                            // Turning forward, the page swings away about the spine.
                             origin.x: 0
-                            origin.y: snapshot.height / 2
-                            distanceToPlane: 3 * snapshot.width
+                            origin.y: leaf.height / 2
+                            distanceToPlane: 5 * win.turnLeaf
                             axis { x: 0; y: 1; z: 0 }
-                            angle: win.turnKind === "flip" && win.turnDirection > 0 ? -90 * win.turnProgress : 0
+                            angle: -180 * win.turnOver
                         }
 
+                        // The back of the page: the words through the paper.
                         Rectangle {
                             anchors.fill: parent
-                            color: "black"
-                            opacity: win.turnKind === "flip" && win.turnDirection > 0 ? 0.4 * win.turnProgress
-                                   : win.turnKind === "cover" && win.turnDirection > 0 ? 0.25 * win.turnProgress : 0
-                            visible: opacity > 0
+                            visible: leaf.back
+                            color: theme.background
+                            opacity: 0.9
+                        }
+                        // Standing up off the book, it catches less light
+                        // toward its free edge.
+                        Rectangle {
+                            anchors.fill: parent
+                            opacity: 0.45 * Math.sin(win.turnOver * Math.PI)
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0; color: "transparent" }
+                                GradientStop { position: 1; color: "black" }
+                            }
                         }
                     }
                 }
@@ -1673,22 +2714,27 @@ ApplicationWindow {
 
                 // The matches, each in the words around it, to choose from. The
                 // current one is the one the text shows.
+                // A card over the page, as wide as a comfortable line, the
+                // words around each match set in the book's own typeface.
                 Rectangle {
                     id: findResults
                     objectName: "findResults"
-                    anchors.left: parent.left
-                    anchors.right: parent.right
+                    anchors.horizontalCenter: parent.horizontalCenter
                     anchors.bottom: findBar.top
-                    height: Math.min(hitRows.contentHeight, Math.round(win.uiSize * 3.6) * 5) + 8
+                    anchors.bottomMargin: 12
+                    width: Math.min(parent.width - 32, Math.round(win.uiSize * 48))
+                    height: Math.min(hitRows.contentHeight, hitRows.rowHeight * 4) + 12
                     visible: win.finding && backend.hitCount > 0 && !backend.searching
-                    color: theme.background
-                    border.color: theme.colors.selection
+                    color: win.panel
+                    border.color: win.edge
+                    radius: theme.radius
 
                     ListView {
                         id: hitRows
                         objectName: "hitRows"
+                        readonly property int rowHeight: Math.round(win.uiSize * 1.4 + win.uiSize * 1.1 * 1.35 * 2 + 18)
                         anchors.fill: parent
-                        anchors.margins: 4
+                        anchors.margins: 6
                         clip: true
                         model: backend.hitList
                         currentIndex: backend.hitIndex < count ? backend.hitIndex : -1
@@ -1702,7 +2748,7 @@ ApplicationWindow {
                             required property int index
                             required property var modelData
                             width: ListView.view.width
-                            height: Math.round(win.uiSize * 3.6)
+                            height: hitRows.rowHeight
                             radius: Math.min(4, theme.radius)
                             color: ListView.isCurrentItem ? theme.colors.selection : "transparent"
                             Accessible.role: Accessible.ListItem
@@ -1712,9 +2758,11 @@ ApplicationWindow {
 
                             ColumnLayout {
                                 anchors.fill: parent
-                                anchors.leftMargin: 12
-                                anchors.rightMargin: 12
-                                spacing: 0
+                                anchors.leftMargin: 14
+                                anchors.rightMargin: 14
+                                anchors.topMargin: 8
+                                anchors.bottomMargin: 8
+                                spacing: 2
                                 Label {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignLeft
@@ -1726,12 +2774,19 @@ ApplicationWindow {
                                 Label {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignLeft
+                                    Layout.fillHeight: true
                                     visible: hitRow.modelData.context !== ""
                                     textFormat: Text.StyledText
+                                    font.family: prose.font.family
+                                    font.pixelSize: Math.round(win.uiSize * 1.1)
+                                    lineHeight: 1.1
+                                    wrapMode: Text.Wrap
+                                    maximumLineCount: 2
+                                    verticalAlignment: Text.AlignTop
                                     text: {
                                         const c = hitRow.modelData.context, at = hitRow.modelData.at, n = hitRow.modelData.length
-                                        return hitRow.escaped(c.slice(0, at)) + "<b>" + hitRow.escaped(c.slice(at, at + n)) + "</b>"
-                                               + hitRow.escaped(c.slice(at + n))
+                                        return hitRow.escaped(c.slice(0, at)) + "<b><font color=\"" + theme.accent + "\">"
+                                               + hitRow.escaped(c.slice(at, at + n)) + "</font></b>" + hitRow.escaped(c.slice(at + n))
                                     }
                                     elide: Text.ElideRight
                                 }
@@ -1754,7 +2809,7 @@ ApplicationWindow {
                     anchors.bottom: statusBar.top
                     height: findRow.implicitHeight + 16
                     visible: win.finding
-                    color: theme.colors.selection
+                    color: win.panel
 
                     RowLayout {
                         id: findRow
@@ -1763,13 +2818,15 @@ ApplicationWindow {
                         anchors.rightMargin: 16
                         spacing: 16
 
-                        TextField {
+                        FindField {
                             id: findField
                             objectName: "findField"
+                            // Put away, it can't be handed the keyboard by a
+                            // dialog closing, to swallow the keys unseen.
+                            enabled: win.finding
                             Layout.fillWidth: true
                             Layout.maximumWidth: 480
-                            placeholderText: qsTr("Find in the book")
-                            Material.roundedScale: theme.radius
+                            placeholder: qsTr("Find in the book")
                             function submit(backwards) {
                                 if (text.trim() === "")
                                     return
@@ -1789,6 +2846,8 @@ ApplicationWindow {
                             objectName: "findStatus"
                             Layout.fillWidth: true
                             color: win.muted
+                            font.family: win.mono
+                            font.pixelSize: win.figureSize
                             elide: Text.ElideRight
                             text: backend.searching ? qsTr("Searching…")
                                 : backend.query === "" ? qsTr("Enter to search")
@@ -1798,37 +2857,89 @@ ApplicationWindow {
                     }
                 }
 
-                RowLayout {
+                // The way back to the library, where a reader looks for it,
+                // at the top of the page's start: in the running foot's type,
+                // over the chapter's name, as far from the top as that is from
+                // the bottom. Its arrow turns with a right-to-left language.
+                Item {
+                    id: backTo
+                    visible: backend.open
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.leftMargin: statusBar.edge
+                    anchors.rightMargin: statusBar.edge
+                    height: statusBar.height
+                    Label {
+                        objectName: "backToLibrary"
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        horizontalAlignment: Text.AlignLeft
+                        text: "‹ " + qsTr("Library")
+                        color: backArea.containsMouse ? theme.foreground : win.muted
+                        font: chapterLabel.font
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Back to the library")
+                        Accessible.onPressAction: if (!win.busy) win.closeBook()
+                        MouseArea {
+                            id: backArea
+                            // A little past the words, so it's easy to hit.
+                            anchors.fill: parent
+                            anchors.margins: -6
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: if (!win.busy) win.closeBook()
+                            ToolTip.visible: containsMouse
+                            ToolTip.delay: 600
+                            ToolTip.text: qsTr("Back to the library  (Esc)")
+                        }
+                    }
+                }
+                // A mouse's back button goes back to the library, as it goes
+                // back a page in a browser. It takes no other button, so the
+                // page under it keeps every click and the pointer.
+                MouseArea {
+                    anchors.fill: parent
+                    z: 10
+                    enabled: backend.open
+                    acceptedButtons: Qt.BackButton
+                    onClicked: if (!win.busy) win.closeBook()
+                }
+
+                Item {
                     id: statusBar
                     // Out of the way of a panel over the bottom of the page.
-                    visible: !settings.visible && !note.visible && !skim.visible
+                    visible: !settings.visible && !skim.visible
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
-                    // Between the panes, which run the window's full height;
-                    // mirroring swaps the two sides with them.
-                    anchors.leftMargin: 16 + win.contentsInset
-                    anchors.rightMargin: 16 + win.notebookInset
+                    // Its corners sit about as far from the sides as its text is from the bottom.
+                    readonly property int edge: Math.round((height - 12) / 2)
+                    anchors.leftMargin: edge
+                    anchors.rightMargin: edge
                     height: Math.round(win.uiSize * 2.3)
-                    spacing: 16
 
+                    // As a printed book's running head: the chapter at the start
+                    // of the line, where the reader is in it at the end, and
+                    // nothing between. The title is the window's own.
                     Label {
-                        objectName: "footerTitle"
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 2
+                        id: chapterLabel
+                        objectName: "chapter"
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(implicitWidth, Math.max(0, parent.width - whereLabel.implicitWidth - 32))
                         // Explicit, so mirroring moves it to the right in a
-                        // right-to-left language whatever the title's own script.
+                        // right-to-left language.
                         horizontalAlignment: Text.AlignLeft
-                        text: backend.title
-                        color: titleArea.containsMouse ? theme.foreground : win.muted
+                        text: backend.chapterLabel
+                        color: chapterArea.containsMouse ? theme.foreground : win.muted
+                        font.family: win.mono
+                        font.pixelSize: win.figureSize
                         elide: Text.ElideRight
-                        // A click opens or closes the contents, at the same side, as T does.
+                        // A click opens or closes the contents, as T does.
                         MouseArea {
-                            id: titleArea
-                            anchors.left: parent.left
-                            anchors.top: parent.top
-                            anchors.bottom: parent.bottom
-                            width: Math.min(parent.contentWidth, parent.width)
+                            id: chapterArea
+                            anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: contents.toggle()
@@ -1838,25 +2949,26 @@ ApplicationWindow {
                         }
                     }
                     Label {
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 2
-                        horizontalAlignment: Text.AlignHCenter
-                        objectName: "chapter"
-                        text: backend.chapterLabel
-                        color: win.muted
-                        elide: Text.ElideRight
-                    }
-                    Label {
+                        id: whereLabel
                         objectName: "where"
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 2
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(implicitWidth, parent.width * 0.6)
                         horizontalAlignment: Text.AlignRight
-                        text: win.whereText()
-                        color: win.muted
-                        elide: Text.ElideLeft
+                        // A word that something happened takes its place for a
+                        // moment, in the accent, as Omarchy's apps say it: in
+                        // the window's own line, never over the text.
+                        readonly property string place: win.whereText()
+                        text: win.toast !== "" ? win.toast : place
+                        color: win.toast !== "" ? theme.accent : whereArea.containsMouse ? theme.foreground : win.muted
+                        font.family: win.mono
+                        font.pixelSize: win.figureSize
+                        elide: Text.ElideRight
                         // A click steps through what it shows, as P does.
                         MouseArea {
+                            id: whereArea
                             anchors.fill: parent
+                            hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: win.nextProgress()
                         }
@@ -1873,7 +2985,8 @@ ApplicationWindow {
 
         BusyIndicator {
             anchors.centerIn: parent
-            running: backend.loading
+            // Not over a book being opened: it loads as it flies.
+            running: backend.loading && !opening.running
             visible: running
         }
 
@@ -1886,9 +2999,11 @@ ApplicationWindow {
             width: Math.min(parent.width - 48, errorText.implicitWidth + 48)
             height: errorText.implicitHeight + 24
             visible: backend.error !== ""
-            radius: Math.min(6, theme.radius)
-            color: theme.colors.selection
-            border.color: theme.colors.red || theme.accent
+            // A problem stays until dismissed, in a band tinted with the
+            // theme's red, as Plain's and Folio's banners are.
+            radius: Math.min(4, theme.radius)
+            color: Qt.tint(theme.background, Qt.rgba(win.problemColor.r, win.problemColor.g, win.problemColor.b, 0.14))
+            border.color: win.problemColor
 
             Label {
                 id: errorText
@@ -1907,22 +3022,62 @@ ApplicationWindow {
             }
         }
 
-        // A short word that something happened, such as a copy.
+        BookOpening {
+            id: opening
+            objectName: "opening"
+            onBackAsked: win.closeBook()
+            anchors.fill: parent
+            reader: readerPane
+            column: backend.paged ? 0 : prose.width + 64
+            footer: statusBar.visible ? statusBar.height : 0
+            header: backTo.visible ? backTo.height : 0
+        }
+
+        // In the library, which has no footer, the same word sits where the
+        // footer's would, at the end of the bottom line.
+        // On the page's own color, as the shelves run down under it; with
+        // Undo after it when what it says can be undone.
         Rectangle {
             objectName: "toast"
-            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.right: parent.right
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: 56
-            width: toastText.implicitWidth + 32
-            height: toastText.implicitHeight + 16
-            visible: win.toast !== "" && backend.error === ""
+            anchors.rightMargin: 24
+            anchors.bottomMargin: Math.round(win.uiSize * 0.8) + (shelfFindBar.visible ? shelfFindBar.height : 0)
+            visible: win.toast !== "" && !backend.open && backend.error === ""
+            width: toastRow.implicitWidth
+            height: toastRow.implicitHeight
+            color: theme.background
             radius: Math.min(6, theme.radius)
-            color: theme.colors.selection
-
-            Label {
-                id: toastText
-                anchors.centerIn: parent
-                text: win.toast
+            border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.12)
+            Row {
+                id: toastRow
+                Label {
+                    text: win.toast
+                    color: win.undo ? theme.foreground : theme.accent
+                    leftPadding: 12
+                    rightPadding: 12
+                    topPadding: 6
+                    bottomPadding: 6
+                }
+                Label {
+                    objectName: "toastUndo"
+                    visible: win.undo !== null
+                    text: qsTr("Undo")
+                    color: theme.accent
+                    font.weight: Font.DemiBold
+                    rightPadding: 12
+                    topPadding: 6
+                    bottomPadding: 6
+                    Accessible.role: Accessible.Button
+                    Accessible.name: text
+                    Accessible.onPressAction: win.undoLast()
+                    MouseArea {
+                        anchors.fill: parent
+                        anchors.margins: -4
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: win.undoLast()
+                    }
+                }
             }
         }
     }
@@ -1933,7 +3088,15 @@ ApplicationWindow {
     Popup {
         id: selectionBar
         objectName: "selectionBar"
+        // There and gone at once, as in Plain and Folio.
+        enter: Transition {}
+        exit: Transition {}
         property int highlight: -1
+        // Whether it opened on a highlight already kept, rather than on words
+        // just chosen: fixed as it opens, so choosing a color or Note, which
+        // keeps the highlight, doesn't reshape the bar as it fades.
+        property bool editing: false
+        onAboutToShow: editing = highlight >= 0
         property int start: 0
         property int end: 0
         // On a PDF's page, which page and the area marked; -1 in a book's text.
@@ -1949,8 +3112,8 @@ ApplicationWindow {
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         padding: 8
         background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
+            color: win.panel
+            border.color: win.edge
             radius: theme.radius
         }
         onClosed: if (!noteEditor.visible && page < 0) prose.deselect()
@@ -1959,12 +3122,24 @@ ApplicationWindow {
             spacing: 6
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
+            // The window's keys stop at an open popup, and the words chosen
+            // go with it when it closes: H is here too, for the words the
+            // mouse just chose, in the color used last.
+            Shortcut {
+                sequence: "H"
+                enabled: selectionBar.opened && !selectionBar.editing
+                onActivated: {
+                    win.highlightSelection(win.lastHighlightColor)
+                    selectionBar.close()
+                    win.say(qsTr("Highlighted"))
+                }
+            }
             Repeater {
                 model: ["yellow", "green", "blue", "pink"]
                 delegate: Rectangle {
                     id: swatch
                     required property string modelData
-                    readonly property bool chosen: selectionBar.highlight >= 0 && selectionBar.highlight < backend.highlights.length
+                    readonly property bool chosen: selectionBar.editing && selectionBar.highlight >= 0 && selectionBar.highlight < backend.highlights.length
                                                    && backend.highlights[selectionBar.highlight].color === modelData
                     implicitWidth: 26
                     implicitHeight: 26
@@ -1983,7 +3158,7 @@ ApplicationWindow {
                     }
                 }
             }
-            Rectangle { implicitWidth: 1; implicitHeight: 24; color: theme.colors.selection }
+            Rectangle { implicitWidth: 1; implicitHeight: 24; color: win.edge }
             Button {
                 objectName: "noteButton"
                 text: qsTr("Note")
@@ -2012,7 +3187,7 @@ ApplicationWindow {
                 onClicked: win.lookUpSelection()
             }
             Button {
-                visible: selectionBar.highlight >= 0
+                visible: selectionBar.editing
                 text: qsTr("Remove")
                 flat: true
                 Material.roundedScale: theme.radius
@@ -2021,360 +3196,146 @@ ApplicationWindow {
         }
     }
 
-    // A note on a highlight: Ctrl+Enter keeps it, Escape leaves it as it was.
-    Popup {
-        id: noteEditor
-        objectName: "noteEditor"
-        property int index: -1
-        function edit(at) {
-            index = at
-            noteInput.text = at >= 0 && at < backend.highlights.length ? backend.highlights[at].note : ""
-            open()
-        }
-        function keep() {
-            backend.setHighlightNote(index, noteInput.text)
-            close()
-        }
-        anchors.centerIn: Overlay.overlay
-        width: Math.min(560, win.width - 64)
-        modal: true
-        focus: true
-        padding: 20
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
-        onAboutToShow: noteInput.forceActiveFocus()
+    NoteEditor { id: noteEditor }
 
-        contentItem: ColumnLayout {
-            spacing: 12
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
-            Label {
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignLeft
-                text: noteEditor.index >= 0 && noteEditor.index < backend.highlights.length
-                      ? backend.highlights[noteEditor.index].text : ""
-                font.family: prose.font.family
-                font.italic: true
-                color: win.muted
-                wrapMode: Text.Wrap
-                maximumLineCount: 4
-                elide: Text.ElideRight
-            }
-            ScrollView {
-                Layout.fillWidth: true
-                Layout.preferredHeight: Math.round(win.uiSize * 9)
-                TextArea {
-                    id: noteInput
-                    objectName: "noteInput"
-                    placeholderText: qsTr("Your note")
-                    wrapMode: TextEdit.Wrap
-                    Material.roundedScale: theme.radius
-                    Keys.onPressed: event => {
-                        if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ControlModifier)) {
-                            noteEditor.keep()
-                            event.accepted = true
-                        }
-                    }
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                Label {
-                    Layout.fillWidth: true
-                    text: qsTr("Ctrl+Enter to keep  ·  Esc to cancel")
-                    color: win.muted
-                    font.pixelSize: Math.round(win.uiSize * 6 / 7)
-                }
-                Button { text: qsTr("Cancel"); flat: true; Material.roundedScale: theme.radius; onClicked: noteEditor.close() }
-                Button { text: qsTr("Keep"); flat: true; Material.roundedScale: theme.radius; onClicked: noteEditor.keep() }
-            }
-        }
-    }
+    LookUp { id: lookup }
 
-    // A word looked up in a dictionary installed here; with none, it says so
-    // and offers to look online, which happens only when chosen.
-    Popup {
-        id: lookup
-        objectName: "lookup"
-        property string word: ""
-        property string definition: ""
-        property bool waiting: false
-        function ask(text) {
-            word = text
-            definition = ""
-            waiting = backend.canLookUp()
-            open()
-            if (waiting)
-                backend.lookUp(text)
-        }
-        x: Math.round((win.width - width) / 2)
-        y: win.height - height - 8
-        width: Math.min(680, win.width - 32)
-        modal: false
-        dim: false
-        focus: true
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        padding: 20
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
-        Connections {
-            target: backend
-            function onLookedUp(word, definition) {
-                if (word === lookup.word) {
-                    lookup.definition = definition
-                    lookup.waiting = false
-                }
-            }
-        }
+    ReadingSettings { id: settings }
 
-        contentItem: ColumnLayout {
-            spacing: 10
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
-            Label {
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignLeft
-                text: lookup.word
-                font.family: prose.font.family
-                font.pixelSize: Math.round(win.readingSize * 1.1)
-                font.bold: true
-                elide: Text.ElideRight
-            }
-            ScrollView {
-                Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(definitionText.implicitHeight, Math.round(win.height * 0.35))
-                visible: lookup.definition !== ""
-                Label {
-                    id: definitionText
-                    width: lookup.availableWidth
-                    text: lookup.definition
-                    wrapMode: Text.Wrap
-                    textFormat: Text.PlainText
-                }
-            }
-            Label {
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignLeft
-                visible: lookup.definition === ""
-                color: win.muted
-                wrapMode: Text.Wrap
-                text: lookup.waiting ? qsTr("Looking up…")
-                    : backend.canLookUp() ? qsTr("The dictionary has nothing for this.")
-                    : qsTr("No dictionary is installed. sdcv with a StarDict dictionary, or dictd, gives definitions here.")
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                Label {
-                    Layout.fillWidth: true
-                    text: qsTr("Esc to close")
-                    color: win.muted
-                    font.pixelSize: Math.round(win.uiSize * 6 / 7)
-                }
-                Button {
-                    text: qsTr("Look up online")
-                    flat: true
-                    Material.roundedScale: theme.radius
-                    onClicked: {
-                        Qt.openUrlExternally("https://en.wiktionary.org/wiki/" + encodeURIComponent(lookup.word.toLowerCase()))
-                        lookup.close()
-                    }
-                }
-            }
-        }
-    }
-
-    // How a flowing book's text is set. It sits at the bottom without dimming
-    // the page, so each change shows on the text behind it. Up and Down choose
-    // a setting, Left and Right change it, and S or Escape close it.
-    Popup {
-        id: settings
-        objectName: "settings"
-        x: Math.round((win.width - width) / 2)
-        // Over the footer, so no half-line peeks out beneath it.
-        y: win.height - height - 8
-        width: Math.min(620, win.width - 32)
-        modal: false
-        dim: false
-        focus: true
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        padding: 16
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
-
-        property int row: 0
-        readonly property var rows: [
-            { key: "typeface", label: qsTr("Typeface"),
-              options: [{ value: "serif", label: qsTr("Serif") }, { value: "sans", label: qsTr("Sans") }] },
-            { key: "size", label: qsTr("Text size"),
-              options: [{ value: -1, label: "A−" }, { value: 0, label: win.percent(backend.textScale / 1.5) }, { value: 1, label: "A+" }] },
-            { key: "lineSpacing", label: qsTr("Line spacing"),
-              options: [{ value: "compact", label: qsTr("Compact") }, { value: "normal", label: qsTr("Normal") },
-                        { value: "relaxed", label: qsTr("Relaxed") }] },
-            { key: "columnWidth", label: qsTr("Column"),
-              options: [{ value: "narrow", label: qsTr("Narrow") }, { value: "medium", label: qsTr("Medium") },
-                        { value: "wide", label: qsTr("Wide") }] },
-            { key: "justify", label: qsTr("Alignment"),
-              options: [{ value: false, label: qsTr("Ragged") }, { value: true, label: qsTr("Justified") }] }
-        ]
-        function current(key) { return key === "size" ? 0 : backend[key] }
-        function choose(key, value) {
-            if (key === "size")
-                win.resize(value)
-            else
-                backend[key] = value
-        }
-        // Left and Right step through a row's choices; text size grows and shrinks.
-        function step(by) {
-            const r = rows[row]
-            if (r.key === "size")
-                return choose("size", by)
-            const at = r.options.findIndex(o => o.value === current(r.key))
-            const next = Math.max(0, Math.min(r.options.length - 1, at + by))
-            choose(r.key, r.options[next].value)
-        }
-        // As it starts to appear, so the keys go to it during its opening animation.
-        onAboutToShow: { row = 0; panel.forceActiveFocus() }
-
-        FocusScope {
-            id: panel
-            implicitWidth: settingsColumn.implicitWidth
-            implicitHeight: settingsColumn.implicitHeight
-            anchors.fill: parent
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
-            Keys.onUpPressed: settings.row = Math.max(0, settings.row - 1)
-            Keys.onDownPressed: settings.row = Math.min(settings.rows.length - 1, settings.row + 1)
-            // Mirrored rows run the other way, so the arrow keys follow what's seen.
-            Keys.onLeftPressed: settings.step(win.rightToLeft ? 1 : -1)
-            Keys.onRightPressed: settings.step(win.rightToLeft ? -1 : 1)
-            // The panel has the keyboard, so the window's S shortcut doesn't reach it.
-            Keys.onPressed: event => { if (event.key === Qt.Key_S) { settings.close(); event.accepted = true } }
-
-            ColumnLayout {
-                id: settingsColumn
-                anchors.left: parent.left
-                anchors.right: parent.right
-                spacing: 4
-
-                Repeater {
-                    model: settings.rows
-                    delegate: Rectangle {
-                        id: settingRow
-                        required property int index
-                        required property var modelData
-                        Layout.fillWidth: true
-                        implicitHeight: Math.round(win.uiSize * 2.7)
-                        radius: Math.min(4, theme.radius)
-                        color: settings.row === index ? Qt.rgba(theme.colors.selection.r, theme.colors.selection.g,
-                                                                  theme.colors.selection.b, 0.5) : "transparent"
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 8
-                            spacing: 8
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: settingRow.modelData.label
-                                color: settings.row === settingRow.index ? theme.foreground : win.muted
-                                elide: Text.ElideRight
-                            }
-                            Repeater {
-                                model: settingRow.modelData.options
-                                delegate: Rectangle {
-                                    id: choice
-                                    required property var modelData
-                                    readonly property bool isSize: settingRow.modelData.key === "size"
-                                    readonly property bool chosen: !isSize && settings.current(settingRow.modelData.key) === modelData.value
-                                    readonly property bool readout: isSize && modelData.value === 0
-                                    Accessible.role: readout ? Accessible.StaticText : Accessible.RadioButton
-                                    Accessible.name: settingRow.modelData.label + ": " + choice.modelData.label
-                                    Accessible.checked: chosen
-                                    Accessible.onPressAction: if (!readout) settings.choose(settingRow.modelData.key, choice.modelData.value)
-                                    implicitWidth: Math.max(Math.round(win.uiSize * 4.2), choiceLabel.implicitWidth + 24)
-                                    implicitHeight: Math.round(win.uiSize * 2)
-                                    radius: Math.min(4, theme.radius)
-                                    color: chosen ? theme.accent : "transparent"
-                                    border.color: chosen || readout ? "transparent" : theme.colors.selection
-                                    Label {
-                                        id: choiceLabel
-                                        anchors.centerIn: parent
-                                        text: choice.modelData.label
-                                        color: choice.chosen ? theme.accentForeground : theme.foreground
-                                        font.family: settingRow.modelData.key === "typeface" && choice.modelData.value === "serif"
-                                                     ? "Noto Serif" : win.font.family
-                                    }
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        enabled: !choice.readout
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: {
-                                            settings.row = settingRow.index
-                                            settings.choose(settingRow.modelData.key, choice.modelData.value)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Label {
-                    Layout.fillWidth: true
-                    Layout.topMargin: 6
-                    horizontalAlignment: Text.AlignHCenter
-                    text: qsTr("↑ ↓ to choose  ·  ← → to change  ·  S to close")
-                    color: win.muted
-                    font.pixelSize: Math.round(win.uiSize * 6 / 7)
-                }
-            }
-        }
-    }
-
-    // A footnote or endnote, shown over the bottom of the page where its
-    // number was chosen, so reading never leaves the page. Enter goes to the
-    // note itself; Escape or a click outside closes it.
+    // A footnote or endnote, shown in a card at its number, so reading never
+    // leaves the line: above the number, or below it near the top of the
+    // page, pointing to it, a shade apart from the page. Resting the pointer
+    // on the number peeks at it; a click, or Enter on a number chosen with
+    // Tab, keeps it until Escape or a click elsewhere. Enter goes to the note
+    // itself.
     Popup {
         id: note
         objectName: "note"
+        // There and gone at once, as in Plain and Folio.
+        enter: Transition {}
+        exit: Transition {}
         property string html: ""
         property string link: ""
-        function show(text, at) {
+        // A highlight's own note, by its index, rather than the book's note.
+        property int highlight: -1
+        // Shown while the pointer rests on the number, rather than chosen.
+        property bool peek: false
+        // Anywhere on the card: its edges, or the note and link inside them,
+        // which take the pointer from the edges' handler.
+        readonly property bool hovered: noteHover.hovered || notePanelHover.hovered
+        // Where the number is, in the window: its middle, top and bottom.
+        property real anchorX: -1
+        property real anchorTop: 0
+        property real anchorBottom: 0
+        readonly property bool anchored: anchorX >= 0
+        readonly property bool below: anchored && anchorTop - height - 12 < 8
+        function show(text, at, peeking) {
             html = text
             link = at
-            open()
+            highlight = -1
+            peek = peeking === true
+            anchorX = -1
+            const found = win.linksOnScreen().filter(l => l.href === at)
+            if (found.length > 0) {
+                const first = prose.positionToRectangle(found[0].start)
+                const last = prose.positionToRectangle(Math.max(found[0].start, found[0].end - 1))
+                const top = prose.mapToItem(Overlay.overlay, first.x, first.y)
+                const end = prose.mapToItem(Overlay.overlay, last.x + last.width, last.y + last.height)
+                anchorX = (top.x + Math.max(end.x, top.x + 6)) / 2
+                anchorTop = top.y
+                anchorBottom = end.y
+            }
+            if (!visible)
+                open()
+            else if (!peek)
+                keep()
+        }
+        // The note written on a highlight, at the mark where the highlight ends.
+        function showHighlight(index, peeking) {
+            const h = backend.highlights[index]
+            if (!h || h.note === "")
+                return
+            html = h.note.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>")
+            link = ""
+            highlight = index
+            peek = peeking === true
+            const r = win.highlightEnd(h)
+            const top = prose.mapToItem(Overlay.overlay, r.x, r.y)
+            anchorX = top.x + 3
+            anchorTop = top.y
+            anchorBottom = top.y + r.height
+            if (!visible)
+                open()
+            else if (!peek)
+                keep()
         }
         function go() {
             close()
-            if (backend.followLink(link))
+            if (highlight >= 0)
+                noteEditor.edit(highlight)
+            else if (backend.followLink(link))
                 win.hintBack()
         }
-        x: Math.round((win.width - width) / 2)
-        y: win.height - height - 8
-        width: Math.min(680, win.width - 32)
+        // A click on a peeked number keeps it.
+        function keep() { peek = false; notePanel.forceActiveFocus() }
+        // As wide as the note's text, up to a comfortable line.
+        width: Math.min(prose.width, Math.round(win.uiSize * 30), win.width - 32,
+                        Math.max(Math.round(win.uiSize * 8), Math.ceil(noteMeasure.advanceWidth) + leftPadding + rightPadding + 4))
+        TextMetrics {
+            id: noteMeasure
+            font: noteText.font
+            text: note.html.replace(/<br\s*\/?>/g, " ").replace(/<[^>]*>/g, "").replace(/&nbsp;/g, " ")
+                       .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim()
+        }
+        x: anchored ? Math.round(Math.max(16, Math.min(win.width - width - 16, anchorX - width / 2)))
+                    : Math.round((win.width - width) / 2)
+        y: !anchored ? win.height - height - 8
+           : below ? Math.round(anchorBottom + 12) : Math.round(anchorTop - height - 12)
         modal: false
         dim: false
-        focus: true
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        padding: 20
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
+        focus: !peek
+        // Peeked at, it closes when the pointer leaves, and by Escape through
+        // the window: a popup that closes itself on Escape keeps every key
+        // from the window's shortcuts, and Space would not turn the page.
+        closePolicy: peek ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        padding: 12
+        background: Item {
+            // On the theme's panel color, as every panel is.
+            Rectangle {
+                id: noteCard
+                anchors.fill: parent
+                color: win.panel
+                border.color: win.edge
+                radius: theme.radius
+            }
+            // The point toward the number, on the edge that faces it.
+            Rectangle {
+                visible: note.anchored
+                width: 12
+                height: 12
+                rotation: 45
+                color: noteCard.color
+                border.color: noteCard.border.color
+                x: Math.round(Math.max(12, Math.min(note.width - 24, note.anchorX - note.x - 6)))
+                y: note.below ? -6 : note.height - 6
+                z: -1
+            }
+            // Over the point's inner half, so only its outer edges show.
+            Rectangle {
+                visible: note.anchored
+                width: 20
+                height: 7
+                color: noteCard.color
+                x: Math.round(Math.max(12, Math.min(note.width - 24, note.anchorX - note.x - 6))) - 4
+                y: note.below ? 0 : note.height - 7
+            }
+            HoverHandler { id: noteHover; onHoveredChanged: if (!note.hovered && note.peek) noteUnpeek.restart() }
         }
-        onAboutToShow: { noteView.contentY = 0; notePanel.forceActiveFocus() }
+        onAboutToShow: { noteView.contentY = 0; if (!peek) notePanel.forceActiveFocus() }
 
         FocusScope {
             id: notePanel
+            HoverHandler { id: notePanelHover; onHoveredChanged: if (!note.hovered && note.peek) noteUnpeek.restart() }
             implicitWidth: noteColumn.implicitWidth
             implicitHeight: noteColumn.implicitHeight
             anchors.fill: parent
@@ -2389,7 +3350,7 @@ ApplicationWindow {
                 id: noteColumn
                 anchors.left: parent.left
                 anchors.right: parent.right
-                spacing: 12
+                spacing: 4
 
                 Flickable {
                     id: noteView
@@ -2410,14 +3371,15 @@ ApplicationWindow {
                         selectByMouse: true
                         activeFocusOnPress: false
                         wrapMode: TextEdit.Wrap
-                        font.pixelSize: Math.round(win.readingSize * 0.9)
+                        font.pixelSize: Math.round(win.readingSize * 0.82)
                         font.family: prose.font.family
                         color: theme.foreground
                         selectionColor: theme.accent
                         selectedTextColor: theme.accentForeground
                         onTextChanged: {
                             backend.loadImages(textDocument)
-                            backend.typeset(textDocument, win.lineHeight, 0, false)
+                            // Set closer than the page, as a note is.
+                            backend.typeset(textDocument, 1.0, 0, false)
                         }
                         onLinkActivated: link => { note.close(); win.openLink(link) }
                         HoverHandler {
@@ -2425,20 +3387,20 @@ ApplicationWindow {
                         }
                     }
                 }
-                RowLayout {
-                    Layout.fillWidth: true
-                    Label {
-                        Layout.fillWidth: true
-                        text: qsTr("Esc to close")
-                        color: win.muted
-                        font.pixelSize: Math.round(win.uiSize * 6 / 7)
-                        elide: Text.ElideRight
-                    }
-                    Button {
-                        objectName: "goToNote"
-                        text: qsTr("Go to note")
-                        flat: true
-                        Material.roundedScale: theme.radius
+                // A quiet link to the note itself, in the corner.
+                Label {
+                    objectName: "goToNote"
+                    Layout.alignment: Qt.AlignRight
+                    text: note.highlight >= 0 ? qsTr("Edit") : qsTr("Go to note")
+                    color: goToNoteArea.containsMouse ? theme.foreground : theme.accent
+                    font.pixelSize: Math.round(win.uiSize * 6 / 7)
+                    font.underline: goToNoteArea.containsMouse
+                    MouseArea {
+                        id: goToNoteArea
+                        anchors.fill: parent
+                        anchors.margins: -4
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
                         onClicked: note.go()
                     }
                 }
@@ -2446,106 +3408,185 @@ ApplicationWindow {
         }
     }
 
-    // As Kindle's desktop app has them: the contents in a pane at the window's
-    // left (T) and the notebook, bookmarks, highlights and notes in reading
-    // order, in one at its right (Ctrl+N), each its full height and either or
-    // both open with the page between them. Up and Down choose, Enter goes
-    // there and leaves the pane open, Escape or the pane's key closes it.
+    // The contents, in a dialog over the page like the rest of the family's,
+    // set as the book's own contents page: in its type, with leaders to the
+    // page numbers. T, or the chapter's name in the footer, opens it on the
+    // chapter being read. Up and Down choose, Enter goes there, and Escape, T
+    // or a click outside puts it away. A part the reader isn't in is folded
+    // to one line with its count of chapters, so a long book opens on a page
+    // of it, not hundreds of lines: Enter, a click or Right opens it out, and
+    // Left folds the part the chosen line is in.
     Popup {
         id: contents
         objectName: "contents"
-        // Closed to make room for the notebook, and to come back with room.
-        property bool bumped: false
-        // Opened again by the window's room, not by the reader: the keys stay
-        // where they are, given back here once it has opened.
-        property bool quiet: false
-        property Item keysTo: null
-        onOpened: if (keysTo) { keysTo.forceActiveFocus(); keysTo = null }
-        // The pane's key and Escape remember the choice; leaving a book
-        // closes it without.
-        function toggle() {
-            backend.sidebar = !visible
-            bumped = false
-            visible ? close() : win.openPane(contents, notebook)
-        }
-        x: win.rightToLeft ? win.width - width : 0
-        y: 0
-        width: Math.min(Math.round(win.uiSize * 23), win.width - 48)
-        height: win.height
-        modal: false
-        dim: false
+        function toggle() { visible ? close() : open() }
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(Math.round(win.uiSize * 33), win.width - 48)
+        height: Math.min(implicitHeight, Math.round(win.height * 0.8))
+        modal: true
         focus: true
-        // Clicking the page keeps it open: words are chosen there to highlight.
-        closePolicy: Popup.NoAutoClose
-        padding: 16
-        topPadding: 20
-        background: Rectangle {
-            color: theme.background
-            // The edge toward the page.
-            Rectangle {
-                width: 1
-                height: parent.height
-                x: !win.rightToLeft ? parent.width - 1 : 0
-                color: theme.colors.selection
+        // No title: the list is plainly the contents, and says so to a screen reader.
+        topPadding: 18
+        bottomPadding: 12
+        leftPadding: 14
+        rightPadding: 18
+        Overlay.modal: win.dimmer
+        background: DialogBackground {}
+        enter: Transition {}
+        exit: Transition {}
+
+        readonly property var toc: backend.toc
+        // The part each entry is in. Kept apart from the entries, which are
+        // told again once the chapters' opening words are found: that
+        // changes what the lines say, not which there are, and the list
+        // keeps its place.
+        property var parents: []
+        function takeParents() {
+            const parents = toc.map(entry => entry.parent)
+            if (JSON.stringify(parents) !== JSON.stringify(contents.parents))
+                contents.parents = parents
+        }
+        onTocChanged: takeParents()
+        Component.onCompleted: takeParents()
+        // The entries opened out, by their place in the contents.
+        property var unfolded: ({})
+        // The entries shown, in order: each heading whose part is open, and
+        // what is under it if it is open too.
+        readonly property var rows: {
+            const rows = []
+            const shown = []
+            for (let i = 0; i < parents.length; i++) {
+                const parent = parents[i]
+                shown[i] = parent < 0 || (shown[parent] && unfolded[parent] === true)
+                if (shown[i])
+                    rows.push(i)
             }
+            return rows
         }
-        enter: Transition {
-            NumberAnimation { property: "x"; from: win.rightToLeft ? win.width : -contents.width; to: win.rightToLeft ? win.width - contents.width : 0; duration: 180; easing.type: Easing.OutCubic }
+        readonly property string typeface: prose.font.family
+        readonly property int size: Math.round(win.uiSize * 1.05)
+        // The chapters' numbers stand in a column as wide as the widest of
+        // them, and a little room after: XXXVIII wants more than I.
+        FontMetrics {
+            id: numerals
+            font.family: contents.typeface
+            font.pixelSize: Math.round(contents.size * 0.95)
         }
-        exit: Transition {
-            NumberAnimation { property: "x"; to: win.rightToLeft ? win.width : -contents.width; duration: 150; easing.type: Easing.InCubic }
+        readonly property real numberWidth: {
+            let widest = numerals.advanceWidth("XX")
+            for (const entry of toc)
+                if (entry.opening)
+                    widest = Math.max(widest, numerals.advanceWidth(entry.number))
+            return Math.ceil(widest + size * 0.8)
         }
-        // The list takes the keys as the pane starts to appear, not once its
-        // opening animation ends, or a key pressed right after T is lost.
+
+        // Opened out are the parts the chapter being read is in, and only
+        // they: each time, as a book's contents page would show it. A part
+        // holding most of the book is the book itself, under its title, and
+        // is always open.
+        function unfoldAround(entry) {
+            const open = {}
+            for (let i = 0; i < toc.length; i++)
+                if (toc[i].chapters * 2 > toc.length)
+                    open[i] = true
+            for (let at = entry; at >= 0; at = toc[at].parent)
+                open[at] = true
+            unfolded = open
+        }
+        function rowOf(entry) {
+            for (let at = entry; at >= 0; at = toc[at].parent) {
+                const row = rows.indexOf(at)
+                if (row >= 0)
+                    return row
+            }
+            return 0
+        }
+        // The list is made anew, and would go back to its top: it keeps its
+        // place, since what is above the part is as it was, and the part
+        // stays in sight.
+        function setFolded(entry, folded) {
+            const open = Object.assign({}, unfolded)
+            if (folded)
+                delete open[entry]
+            else
+                open[entry] = true
+            const kept = chapters.contentY
+            unfolded = open
+            chapters.currentIndex = rowOf(entry)
+            chapters.contentY = kept
+            chapters.positionViewAtIndex(chapters.currentIndex, ListView.Contain)
+        }
+        // The chapter being read and the parts it is in: a part folded over
+        // it is marked as the chapter would be.
+        readonly property var readingIn: {
+            const path = []
+            for (let at = backend.tocIndex; at >= 0 && at < parents.length; at = parents[at])
+                path.push(at)
+            return path
+        }
+        function foldable(entry) { return entry >= 0 && toc[entry].chapters > 0 }
+        function isFolded(entry) { return foldable(entry) && unfolded[entry] !== true }
+
         onAboutToShow: {
-            chapters.currentIndex = Math.max(0, backend.tocIndex)
+            unfoldAround(backend.tocIndex)
+            chapters.currentIndex = rowOf(Math.max(0, backend.tocIndex))
             chapters.positionViewAtIndex(chapters.currentIndex, ListView.Center)
-            if (!quiet)
-                chapters.forceActiveFocus()
-            quiet = false
+            chapters.forceActiveFocus()
         }
         onClosed: win.giveKeysBack()
 
-        function choose(index) {
-            backend.goToEntry(index)
+        // A folded part opens; anything else is gone to.
+        function choose(row) {
+            const entry = rows[row]
+            if (entry === undefined)
+                return
+            if (isFolded(entry)) {
+                setFolded(entry, false)
+                return
+            }
+            close()
+            backend.goToEntry(entry)
             win.hintBack()
             Qt.callLater(win.restore)
         }
-        // The first page of a section, as the footer counts them, or "" while
-        // they're being counted.
+        // Right opens the chosen part; Left folds the part it is, or is in.
+        function fold(row, folded) {
+            const entry = rows[row]
+            if (entry === undefined)
+                return
+            if (!folded) {
+                if (isFolded(entry))
+                    setFolded(entry, false)
+                return
+            }
+            const part = foldable(entry) && !isFolded(entry) ? entry : toc[entry].parent
+            if (part >= 0)
+                setFolded(part, true)
+        }
         function pageOf(section) {
             if (backend.paged)
                 return win.number(section + 1)
             return backend.pageCount > 0 ? win.number(backend.pageAt(section, 0)) : ""
         }
-        // Whether a bookmark lies in the chapter that starts at entry index.
-        function marked(index) {
-            // A row can outlive its book's contents for a moment as another opens.
-            if (index < 0 || index >= backend.toc.length)
-                return false
-            const from = backend.toc[index].section
-            const to = index + 1 < backend.toc.length ? backend.toc[index + 1].section : backend.sectionCount
-            return backend.bookmarks.some(b => b.section >= from && (b.section < to || (to === from && b.section === from)))
-        }
+        readonly property string here: !backend.open ? ""
+            : backend.paged ? qsTr("Page %1 of %2").arg(win.number(backend.section + 1)).arg(win.number(backend.sectionCount))
+            : backend.pageCount > 0 ? qsTr("Page %1 of %2").arg(win.number(backend.pageAt(backend.section, view.contentY))).arg(win.number(backend.pageCount))
+            : ""
 
         ColumnLayout {
             anchors.fill: parent
-            spacing: 12
-            Keys.onEscapePressed: contents.toggle()
+            spacing: 10
+            Keys.onEscapePressed: contents.close()
+            // A modal dialog keeps the window's shortcuts from the keys, so
+            // the one that opened it is here again to put it away.
+            Shortcut { sequence: "T"; enabled: contents.opened; onActivated: contents.close() }
             // A popup doesn't inherit the window's mirroring.
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
 
             Label {
                 Layout.fillWidth: true
-                Layout.bottomMargin: 6
-                horizontalAlignment: Text.AlignLeft
-                text: qsTr("Contents")
-                font.bold: true
-                font.pixelSize: Math.round(win.uiSize * 8 / 7)
-            }
-            Label {
-                Layout.fillWidth: true
+                Layout.leftMargin: 4
                 visible: chapters.count === 0
                 text: qsTr("This book has no table of contents. Use [ and ] to move between sections.")
                 color: win.muted
@@ -2554,61 +3595,189 @@ ApplicationWindow {
             ListView {
                 id: chapters
                 objectName: "chapters"
+                Accessible.name: qsTr("Contents")
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                implicitHeight: contentHeight
                 visible: count > 0
                 clip: true
-                model: backend.toc
+                model: contents.rows
                 highlightMoveDuration: 0
-                ScrollBar.vertical: ScrollBar {}
+                boundsBehavior: Flickable.StopAtBounds
+                // Its height comes only after the dialog shows, at first all
+                // of its lines' and then the dialog's: placed before, the
+                // chapter would end up out of sight.
+                onHeightChanged: if (contents.visible) positionViewAtIndex(currentIndex, ListView.Center)
                 Keys.onReturnPressed: contents.choose(currentIndex)
                 Keys.onEnterPressed: contents.choose(currentIndex)
+                Keys.onRightPressed: contents.fold(currentIndex, win.rightToLeft)
+                Keys.onLeftPressed: contents.fold(currentIndex, !win.rightToLeft)
+                Keys.onPressed: event => event.accepted = win.moveList(chapters, event)
 
-                delegate: Rectangle {
-                    id: chapter
+                // A part open is a quiet heading over its chapters, centred,
+                // in spaced small capitals, or in italics under another; a
+                // part folded, a chapter, or a page before the book proper, a
+                // line with leaders to its page. A chapter named only by its
+                // number shows what it begins with. What has been read is
+                // quieter, and the chapter being read is in the accent's color.
+                delegate: Item {
+                    id: line
                     required property int index
-                    required property var modelData
+                    required property int modelData
+                    readonly property var entry: contents.toc[modelData] || ({})
+                    readonly property bool folded: contents.isFolded(modelData)
+                    readonly property bool heading: contents.foldable(modelData) && !folded
+                    readonly property bool inner: heading && entry.parent >= 0 && contents.toc[entry.parent].chapters > 0
+                                                  && contents.rows.indexOf(entry.parent) >= 0
+                    readonly property bool reading: modelData === backend.tocIndex
+                                                    || (folded && contents.readingIn.indexOf(modelData) >= 0)
+                    readonly property bool read: modelData < backend.tocIndex && !heading && !reading
+                    readonly property string page: heading ? "" : contents.pageOf(entry.section)
+                    readonly property color ink: reading ? theme.accent
+                                                 : read || entry.front ? win.muted : theme.foreground
                     width: ListView.view.width
-                    height: Math.round(win.uiSize * 2.6)
-                    radius: Math.min(4, theme.radius)
-                    color: ListView.isCurrentItem ? theme.colors.selection : "transparent"
+                    height: Math.round(contents.size * (heading ? (inner || index === 0 ? 2.1 : 2.9) : 1.95))
                     Accessible.role: Accessible.ListItem
-                    Accessible.name: chapter.modelData.title + (contents.pageOf(chapter.modelData.section)
-                                     ? ", " + qsTr("page %1").arg(contents.pageOf(chapter.modelData.section)) : "")
-                    Accessible.onPressAction: contents.choose(chapter.index)
+                    Accessible.name: (entry.title || "")
+                                     + (entry.opening ? ": " + entry.opening : "")
+                                     + (folded ? ", " + qsTr("%Ln chapters", "", entry.chapters) : "")
+                                     + (page ? ", " + qsTr("page %1").arg(page) : "")
+                    Accessible.onPressAction: contents.choose(line.index)
 
-                    RowLayout {
+                    Rectangle {
                         anchors.fill: parent
-                        anchors.leftMargin: 12 + 18 * Math.min(chapter.modelData.depth, 4)
-                        anchors.rightMargin: 12
-                        spacing: 10
+                        anchors.topMargin: line.heading && !line.inner && line.index > 0 ? Math.round(contents.size * 0.8) : 0
+                        anchors.leftMargin: -6
+                        anchors.rightMargin: -6
+                        radius: Math.min(4, theme.radius)
+                        color: (line.ListView.isCurrentItem && chapters.activeFocus) || pointer.hovered
+                               ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.07) : "transparent"
+                    }
+                    // An open part's heading.
+                    Label {
+                        visible: line.heading
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: Math.round(contents.size * 0.35)
+                        horizontalAlignment: Text.AlignHCenter
+                        text: line.entry.title || ""
+                        font.family: contents.typeface
+                        font.pixelSize: line.inner ? contents.size : Math.round(contents.size * 0.95)
+                        font.capitalization: line.inner ? Font.MixedCase : Font.SmallCaps
+                        font.letterSpacing: line.inner ? 0 : 1.2
+                        font.italic: line.inner
+                        color: line.reading ? theme.accent : win.muted
+                        elide: Text.ElideRight
+                    }
+                    RowLayout {
+                        visible: !line.heading
+                        anchors.fill: parent
+                        spacing: 6
+                        // A chapter's number, in a column of its own, before
+                        // what it begins with.
                         Label {
-                            Layout.fillWidth: true
+                            visible: line.entry.opening !== undefined && line.entry.opening !== ""
+                            Layout.preferredWidth: contents.numberWidth
+                            Layout.alignment: Qt.AlignBaseline
                             horizontalAlignment: Text.AlignLeft
-                            text: chapter.modelData.title
-                            font.bold: chapter.index === backend.tocIndex
-                            color: chapter.index === backend.tocIndex ? theme.accent : theme.foreground
+                            text: line.entry.number || ""
+                            font.family: contents.typeface
+                            font.pixelSize: Math.round(contents.size * 0.95)
+                            font.capitalization: Font.SmallCaps
+                            color: line.ink
+                        }
+                        Label {
+                            id: name
+                            // Its own width, rounded up, or a name that fits is cut.
+                            Layout.maximumWidth: Math.ceil(implicitWidth) + 2
+                            Layout.fillWidth: true
+                            Layout.alignment: Qt.AlignBaseline
+                            horizontalAlignment: Text.AlignLeft
+                            readonly property bool opening: line.entry.opening !== undefined && line.entry.opening !== ""
+                            text: opening ? line.entry.opening : (line.entry.title || "")
+                            font.family: contents.typeface
+                            font.pixelSize: contents.size
+                            font.italic: opening || line.entry.front === true
+                            font.weight: line.reading ? Font.DemiBold : Font.Normal
+                            color: line.ink
+                            // Read, it steps back further than the page numbers.
+                            opacity: line.read && !line.reading ? 0.7 : 1
                             elide: Text.ElideRight
                         }
-                        // A bookmark somewhere in this chapter.
-                        Rectangle {
-                            visible: contents.marked(chapter.index)
-                            implicitWidth: 6
-                            implicitHeight: 6
-                            radius: 3
-                            color: theme.accent
+                        Label {
+                            visible: line.folded
+                            Layout.alignment: Qt.AlignBaseline
+                            text: "· " + qsTr("%Ln chapters", "", line.entry.chapters || 0)
+                            font.family: contents.typeface
+                            font.pixelSize: Math.round(contents.size * 0.85)
+                            color: win.muted
+                        }
+                        // Leaders, dotted, to the page.
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 12
+                            Layout.preferredHeight: 1
+                            Layout.alignment: Qt.AlignBaseline
+                            Layout.topMargin: Math.round(contents.size * 0.15)
+                            Row {
+                                visible: line.page !== ""
+                                anchors.right: parent.right
+                                layoutDirection: Qt.RightToLeft
+                                spacing: 3
+                                clip: true
+                                width: parent.width
+                                Repeater {
+                                    model: Math.floor(parent.width / 4)
+                                    Rectangle {
+                                        width: 1
+                                        height: 1
+                                        color: win.muted
+                                        opacity: 0.6
+                                    }
+                                }
+                            }
                         }
                         Label {
-                            text: contents.pageOf(chapter.modelData.section)
-                            color: win.muted
-                            font.features: { "tnum": 1 }
+                            visible: line.page !== ""
+                            Layout.alignment: Qt.AlignBaseline
+                            text: line.page
+                            font.family: contents.typeface
+                            font.pixelSize: Math.round(contents.size * 0.92)
+                            font.features: { "onum": 1 }
+                            color: line.reading ? theme.accent : win.muted
                         }
+                        Label {
+                            visible: line.folded
+                            Layout.alignment: Qt.AlignBaseline
+                            text: win.rightToLeft ? "‹" : "›"
+                            font.family: contents.typeface
+                            font.pixelSize: Math.round(contents.size * 0.95)
+                            color: win.muted
+                        }
+                    }
+                    HoverHandler {
+                        id: pointer
+                        cursorShape: Qt.PointingHandCursor
                     }
                     MouseArea {
                         anchors.fill: parent
-                        onClicked: contents.choose(chapter.index)
+                        onClicked: {
+                            chapters.currentIndex = line.index
+                            contents.choose(line.index)
+                        }
                     }
                 }
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: chapters.count > 0 && contents.here !== ""
+                horizontalAlignment: Text.AlignHCenter
+                text: contents.here
+                font.family: contents.typeface
+                font.pixelSize: Math.round(contents.size * 0.85)
+                font.features: { "onum": 1 }
+                color: win.muted
             }
             Item {
                 Layout.fillHeight: true
@@ -2619,6 +3788,16 @@ ApplicationWindow {
 
     Popup {
         id: notebook
+        // As narrow as it may go: its filters on one line.
+        readonly property real filtersWidth: {
+            let w = leftPadding + rightPadding + 6 * (markChips.count - 1)
+            for (let i = 0; i < markChips.count; i++) {
+                const chip = markChips.itemAt(i)
+                if (chip)
+                    w += chip.implicitWidth
+            }
+            return Math.ceil(w)
+        }
         objectName: "notebook"
         // Which marks it lists: "all", "highlights", "notes" or "bookmarks".
         property string filter: "all"
@@ -2628,56 +3807,36 @@ ApplicationWindow {
             filter === "all" || (filter === "bookmarks" ? m.kind === "bookmark"
                                 : filter === "notes" ? m.kind === "highlight" && m.note !== ""
                                 : m.kind === "highlight"))
-        property bool bumped: false
-        property bool quiet: false
-        property Item keysTo: null
-        onOpened: if (keysTo) { keysTo.forceActiveFocus(); keysTo = null }
-        function toggle() {
-            backend.notebookShown = !visible
-            bumped = false
-            visible ? close() : win.openPane(notebook, contents)
-        }
-        x: win.rightToLeft ? 0 : win.width - width
-        y: 0
-        width: Math.min(Math.round(win.uiSize * 23), win.width - 48)
-        height: win.height
-        modal: false
-        dim: false
+        function toggle() { visible ? close() : open() }
+        anchors.centerIn: Overlay.overlay
+        // Wider than the contents, for the words of a highlight and its
+        // note; as tall as what it lists, up to most of the window. It grows
+        // while open but never shrinks, so a filter listing less doesn't move it.
+        width: Math.max(filtersWidth, Math.min(Math.round(win.uiSize * 30), win.width - 48))
+        property real tallest: 0
+        height: Math.min(Math.max(tallest, implicitHeight), Math.round(win.uiSize * 34), Math.round(win.height * 0.75))
+        onImplicitHeightChanged: if (visible) tallest = Math.max(tallest, implicitHeight)
+        modal: true
         focus: true
-        // Clicking the page keeps it open: words are chosen there to highlight.
-        closePolicy: Popup.NoAutoClose
-        padding: 16
-        topPadding: 20
-        background: Rectangle {
-            color: theme.background
-            // The edge toward the page.
-            Rectangle {
-                width: 1
-                height: parent.height
-                x: win.rightToLeft ? parent.width - 1 : 0
-                color: theme.colors.selection
-            }
-        }
-        enter: Transition {
-            NumberAnimation { property: "x"; from: win.rightToLeft ? -notebook.width : win.width; to: win.rightToLeft ? 0 : win.width - notebook.width; duration: 180; easing.type: Easing.OutCubic }
-        }
-        exit: Transition {
-            NumberAnimation { property: "x"; to: win.rightToLeft ? -notebook.width : win.width; duration: 150; easing.type: Easing.InCubic }
-        }
+        padding: 12
+        Overlay.modal: win.dimmer
+        background: DialogBackground {}
+        enter: Transition {}
+        exit: Transition {}
         onAboutToShow: {
+            tallest = implicitHeight
             noteList.currentIndex = 0
-            if (!quiet)
-                noteList.forceActiveFocus()
-            quiet = false
+            noteList.forceActiveFocus()
         }
         onFilterChanged: noteList.currentIndex = 0
         onClosed: win.giveKeysBack()
 
-        // A row: a bookmark or a highlight.
+        // A row: a bookmark or a highlight, gone to as the dialog closes.
         function choose(row) {
             const mark = marks[row]
             if (!mark)
                 return
+            close()
             if (mark.kind === "bookmark") {
                 backend.goToBookmark(mark.index)
                 Qt.callLater(win.restore)
@@ -2700,34 +3859,28 @@ ApplicationWindow {
         ColumnLayout {
             anchors.fill: parent
             spacing: 12
-            Keys.onEscapePressed: notebook.toggle()
+            Keys.onEscapePressed: notebook.close()
+            Shortcut { sequence: "Ctrl+N"; enabled: notebook.opened; onActivated: notebook.close() }
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
 
-            Label {
-                Layout.fillWidth: true
-                Layout.bottomMargin: 6
-                horizontalAlignment: Text.AlignLeft
-                text: qsTr("Notebook")
-                font.bold: true
-                font.pixelSize: Math.round(win.uiSize * 8 / 7)
-            }
             // Which marks to list, as the library's filters are chosen.
             Flow {
                 Layout.fillWidth: true
                 spacing: 6
                 Repeater {
+                    id: markChips
                     model: [{ key: "all", label: qsTr("All") }, { key: "highlights", label: qsTr("Highlights") },
                             { key: "notes", label: qsTr("Notes") }, { key: "bookmarks", label: qsTr("Bookmarks") }]
                     delegate: Rectangle {
                         id: markChip
                         required property var modelData
                         readonly property bool chosen: notebook.filter === modelData.key
-                        implicitWidth: markChipLabel.implicitWidth + 18
+                        implicitWidth: markChipLabel.implicitWidth + 14
                         implicitHeight: Math.round(win.uiSize * 1.9)
-                        radius: Math.min(4, theme.radius)
-                        color: chosen ? theme.accent : "transparent"
-                        border.color: chosen ? "transparent" : theme.colors.selection
+                        // Plain words, the chosen one in the accent: on the
+                        // bare page a filled button would be the loudest thing.
+                        color: "transparent"
                         Accessible.role: Accessible.RadioButton
                         Accessible.name: modelData.label
                         Accessible.checked: chosen
@@ -2737,8 +3890,10 @@ ApplicationWindow {
                             anchors.centerIn: parent
                             text: markChip.modelData.label
                             font.pixelSize: Math.round(win.uiSize * 6 / 7)
-                            color: markChip.chosen ? theme.accentForeground : theme.foreground
+                            font.weight: markChip.chosen ? Font.DemiBold : Font.Normal
+                            color: markChip.chosen ? theme.accent : chipPointer.hovered ? theme.foreground : win.muted
                         }
+                        HoverHandler { id: chipPointer }
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
@@ -2759,8 +3914,10 @@ ApplicationWindow {
             ListView {
                 id: noteList
                 objectName: "notebookList"
+                Accessible.name: qsTr("Notebook")
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                implicitHeight: contentHeight
                 visible: count > 0
                 clip: true
                 spacing: 4
@@ -2772,7 +3929,9 @@ ApplicationWindow {
                 Keys.onDeletePressed: if (currentIndex >= 0) notebook.remove(currentIndex)
                 Keys.onTabPressed: notebook.nextFilter()
                 Keys.onPressed: event => {
-                    if (event.key === Qt.Key_C && !(event.modifiers & Qt.ControlModifier)) {
+                    if (win.moveList(noteList, event)) {
+                        event.accepted = true
+                    } else if (event.key === Qt.Key_C && !(event.modifiers & Qt.ControlModifier)) {
                         backend.copyNotes()
                         win.say(qsTr("Copied as Markdown"))
                         event.accepted = true
@@ -2787,7 +3946,8 @@ ApplicationWindow {
                     width: ListView.view.width
                     height: highlightColumn.implicitHeight + 16
                     radius: Math.min(4, theme.radius)
-                    color: ListView.isCurrentItem ? theme.colors.selection : "transparent"
+                    color: (ListView.isCurrentItem && noteList.activeFocus) || notePointer.hovered
+                           ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.07) : "transparent"
                     Accessible.role: Accessible.ListItem
                     Accessible.name: (noteRow.bookmark ? qsTr("Bookmark: %1").arg(noteRow.modelData.text) : noteRow.modelData.text)
                                      + (noteRow.modelData.note ? ". " + qsTr("Note: %1").arg(noteRow.modelData.note) : "")
@@ -2841,12 +4001,14 @@ ApplicationWindow {
                             color: win.muted
                             font.pixelSize: Math.round(win.uiSize * 6 / 7)
                             elide: Text.ElideRight
-                            visible: text !== ""
+                            // A PDF's bookmark is its page's name already.
+                            visible: text !== "" && text !== noteRow.modelData.text
                         }
                         Label {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignLeft
                             text: noteRow.modelData.text
+                            visible: text !== ""
                             font.family: prose.font.family
                             // A bookmark's page begins with these words; a highlight is them.
                             color: noteRow.bookmark ? win.muted : theme.foreground
@@ -2866,6 +4028,10 @@ ApplicationWindow {
                             elide: Text.ElideRight
                         }
                     }
+                    HoverHandler {
+                        id: notePointer
+                        cursorShape: Qt.PointingHandCursor
+                    }
                     MouseArea {
                         anchors.fill: parent
                         onClicked: notebook.choose(noteRow.index)
@@ -2879,382 +4045,44 @@ ApplicationWindow {
         }
     }
 
-    // Skimming the book: where every page and chapter lies, and a page to look
-    // at without leaving the one being read. Left and Right move a page,
-    // Shift with them a chapter, a typed number goes to that page, Enter goes
-    // there and Escape stays. While a book's pages are still being counted,
-    // it moves by sections.
-    Popup {
-        id: skim
-        objectName: "skim"
-        property int page: 1
-        readonly property bool counted: !backend.paged && backend.pageCount > 0
-        readonly property int pages: counted ? backend.pageCount : backend.sectionCount
-        readonly property int here: {
-            void view.contentY
-            return hereNow()
-        }
-        // Worked out on the spot: in a handler of the count's change, the
-        // binding above may not have caught up yet.
-        function hereNow() {
-            return !backend.paged && backend.pageCount > 0 ? backend.pageAt(backend.section, view.contentY) : backend.section + 1
-        }
-        readonly property var preview: {
-            void backend.pageCount
-            return visible ? backend.pagePreview(page) : ({})
-        }
-        // Opened while the pages were being counted, it moved by sections;
-        // once they're counted, it looks at the page being read.
-        Connections {
-            target: backend
-            function onPagesChanged() { if (skim.visible) skim.page = skim.hereNow() }
-        }
-        // The pages chapters start on, for Shift with an arrow and the track's marks.
-        readonly property var chapterStarts: {
-            const starts = backend.toc.map(e => counted ? backend.pageAt(e.section, 0) : e.section + 1)
-            return [...new Set(starts)].sort((a, b) => a - b)
-        }
-        x: Math.round((win.width - width) / 2)
-        y: win.height - height - 8
-        width: Math.min(720, win.width - 32)
-        modal: false
-        dim: false
-        focus: true
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        padding: 20
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
-        onAboutToShow: {
-            page = hereNow()
-            pageNumber.text = ""
-            pageNumber.forceActiveFocus()
-        }
+    SkimPanel { id: skim }
 
-        function move(to) { page = Math.max(1, Math.min(pages, to)) }
-        function chapter(step) {
-            const starts = step > 0 ? chapterStarts.filter(p => p > page) : chapterStarts.filter(p => p < page)
-            if (starts.length > 0)
-                move(step > 0 ? starts[0] : starts[starts.length - 1])
-        }
-        function go() {
-            close()
-            if (page === here)
-                return
-            backend.goToPage(page)
-            win.hintBack()
-            Qt.callLater(win.restore)
-        }
+    ForgetDialog { id: forgetDialog }
 
-        ColumnLayout {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            spacing: 12
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
+    PasswordDialog { id: passwordDialog }
 
-            RowLayout {
-                Layout.fillWidth: true
-                Label {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignLeft
-                    text: skim.preview.chapter || backend.title
-                    font.bold: true
-                    elide: Text.ElideRight
-                }
-                Label {
-                    objectName: "skimPage"
-                    color: win.muted
-                    text: skim.counted || backend.paged ? qsTr("Page %1 of %2").arg(win.number(skim.page)).arg(win.number(skim.pages))
-                                                        : qsTr("Counting pages…")
-                }
-            }
-            // The page's first words, or, for a PDF or comic, the page itself.
-            Label {
-                Layout.fillWidth: true
-                visible: !backend.paged
-                horizontalAlignment: Text.AlignLeft
-                text: skim.preview.text || ""
-                wrapMode: Text.Wrap
-                maximumLineCount: 4
-                elide: Text.ElideRight
-                font.family: prose.font.family
-                font.pixelSize: Math.round(win.readingSize * 0.85)
-                lineHeight: 1.3
-            }
-            Image {
-                Layout.alignment: Qt.AlignHCenter
-                visible: backend.paged
-                Layout.preferredHeight: Math.round(win.height * 0.3)
-                Layout.preferredWidth: Math.round(Layout.preferredHeight * win.fullAspect(skim.page - 1))
-                fillMode: Image.PreserveAspectFit
-                asynchronous: true
-                source: backend.paged && skim.visible ? "image://omaread/page/" + backend.bookId + "/" + (skim.page - 1) + win.tint : ""
-                sourceSize.height: Math.round(win.height * 0.3 * Screen.devicePixelRatio)
-            }
-            // The whole book: chapters marked, the page being read, and the
-            // page looked at. Books keep their reading direction.
-            Item {
-                id: track
-                objectName: "skimTrack"
-                Layout.fillWidth: true
-                implicitHeight: 24
-                LayoutMirroring.enabled: false
-                function xOf(page) { return skim.pages > 1 ? (page - 1) / (skim.pages - 1) * width : 0 }
-                Rectangle {
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width
-                    height: 2
-                    color: theme.colors.selection
-                }
-                Repeater {
-                    model: skim.chapterStarts
-                    delegate: Rectangle {
-                        required property int modelData
-                        x: Math.round(track.xOf(modelData))
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 1
-                        height: 10
-                        color: win.muted
-                    }
-                }
-                Rectangle {
-                    x: Math.round(track.xOf(skim.here)) - width / 2
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 8
-                    height: 8
-                    radius: 4
-                    color: win.muted
-                }
-                Rectangle {
-                    x: Math.round(track.xOf(skim.page)) - width / 2
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 14
-                    height: 14
-                    radius: 7
-                    color: theme.accent
-                }
-                MouseArea {
-                    anchors.fill: parent
-                    preventStealing: true
-                    function at(x) { skim.move(Math.round(Math.max(0, Math.min(1, x / width)) * (skim.pages - 1)) + 1) }
-                    onPressed: mouse => at(mouse.x)
-                    onPositionChanged: mouse => at(mouse.x)
-                    onReleased: skim.go()
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 16
-                TextField {
-                    id: pageNumber
-                    objectName: "pageField"
-                    implicitWidth: 180
-                    placeholderText: qsTr("Go to page")
-                    inputMethodHints: Qt.ImhDigitsOnly
-                    validator: IntValidator { bottom: 1; top: Math.max(1, skim.pages) }
-                    Material.roundedScale: theme.radius
-                    onTextEdited: if (text !== "") skim.move(parseInt(text))
-                    Keys.onReturnPressed: skim.go()
-                    Keys.onEnterPressed: skim.go()
-                    Keys.onPressed: event => {
-                        const chapter = event.modifiers & Qt.ShiftModifier
-                        // Mirrored, Left is later in the book, as it is read.
-                        const forward = (event.key === Qt.Key_Right) !== win.rightToLeft
-                        if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
-                            chapter ? skim.chapter(forward ? 1 : -1) : skim.move(skim.page + (forward ? 1 : -1))
-                            event.accepted = true
-                        } else if (event.key === Qt.Key_PageDown || event.key === Qt.Key_PageUp) {
-                            skim.chapter(event.key === Qt.Key_PageDown ? 1 : -1)
-                            event.accepted = true
-                        } else if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
-                            skim.move(event.key === Qt.Key_Home ? 1 : skim.pages)
-                            event.accepted = true
-                        }
-                    }
-                }
-                Label {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignRight
-                    color: win.muted
-                    font.pixelSize: Math.round(win.uiSize * 6 / 7)
-                    wrapMode: Text.Wrap
-                    text: qsTr("← → a page  ·  Shift+← → a chapter  ·  Enter to go  ·  Esc to stay")
-                }
-            }
-        }
+
+    ShortcutsOverlay { id: help }
+
+    // A theme switch fades from the old colors: a picture of the window just
+    // before the switch, laid over everything and faded out (see ThemeFade).
+    property string themeSnapshot: ""
+    onThemeSnapshotChanged: {
+        themeFade.source = themeSnapshot
+        themeFade.opacity = 1
+        themeFadeOut.restart()
     }
-
-    // A locked PDF asks for its password, which is never kept.
-    Dialog {
-        id: passwordDialog
-        objectName: "passwordDialog"
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        title: qsTr("Password")
-        Material.roundedScale: theme.radius
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
-        onOpened: { passwordField.text = ""; passwordField.forceActiveFocus() }
-        onAccepted: backend.unlock(passwordField.text)
-        onRejected: backend.cancelPassword()
-
-        ColumnLayout {
-            spacing: 12
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
-
-            Label {
-                Layout.fillWidth: true
-                Layout.preferredWidth: 340
-                text: backend.passwordWrong ? qsTr("That password didn't open %1. Try again.").arg(backend.passwordFor)
-                                            : qsTr("%1 is locked with a password.").arg(backend.passwordFor)
-                color: backend.passwordWrong ? (theme.colors.red || theme.foreground) : theme.foreground
-                wrapMode: Text.Wrap
-            }
-            TextField {
-                id: passwordField
-                objectName: "passwordField"
-                Layout.fillWidth: true
-                echoMode: TextInput.Password
-                placeholderText: qsTr("Password")
-                Material.roundedScale: theme.radius
-                onAccepted: passwordDialog.accept()
-            }
-        }
-
-        footer: DialogButtonBox {
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
-            background: null
-            Button { text: qsTr("Cancel"); flat: true; Material.roundedScale: theme.radius; DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
-            Button { text: qsTr("Open"); flat: true; Material.roundedScale: theme.radius; DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole }
-        }
+    Image {
+        id: themeFade
+        objectName: "themeFade"
+        // Over the window's content, not in the overlay with the popups,
+        // which Qt hides while no popup is open.
+        parent: win.contentItem.parent
+        anchors.fill: parent
+        z: 2000000
+        visible: opacity > 0 && source != ""
+        opacity: 0
+        cache: false
+        smooth: true
     }
-
-    Popup {
-        id: help
-        objectName: "help"
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        focus: true
-        padding: 24
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
-
-        // The keys in groups, two columns of them on a wide window, one on a
-        // narrow one, scrolling when even that doesn't fit.
-        width: Math.min(win.width - 48, helpGrid.implicitWidth + leftPadding + rightPadding)
-        height: Math.min(win.height - 48, helpGrid.implicitHeight + topPadding + bottomPadding)
-
-        Flickable {
-            anchors.fill: parent
-            contentWidth: helpGrid.implicitWidth
-            contentHeight: helpGrid.implicitHeight
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar {}
-
-            GridLayout {
-                id: helpGrid
-                columns: win.width > 1100 ? 2 : 1
-                columnSpacing: 40
-                rowSpacing: 18
-                // A popup is not an Item and doesn't inherit the window's
-                // mirroring, so its content opts in.
-                LayoutMirroring.enabled: win.rightToLeft
-                LayoutMirroring.childrenInherit: true
-
-                Repeater {
-                    model: [
-                        { title: qsTr("Reading"), keys: [
-                            { keys: "Space  PgDn", action: qsTr("Next screen or page") },
-                            { keys: "Shift+Space  PgUp", action: qsTr("Previous screen or page") },
-                            { keys: "→  ←", action: qsTr("Next or previous, as the book reads") },
-                            { keys: "↓ ↑  J K", action: qsTr("Next or previous page; scroll a PDF or comic") },
-                            { keys: "]  [  Home  End", action: qsTr("Next, previous, first or last section") },
-                            { keys: "S", action: qsTr("Reading settings: typeface, spacing, column") },
-                            { keys: "P", action: qsTr("Show time left, the page, or the percent read") },
-                            { keys: "A", action: qsTr("Change how pages turn") },
-                            { keys: "+  −  0", action: qsTr("Larger, smaller, or reset text and pages") },
-                            { keys: "F", action: qsTr("Full screen") } ] },
-                        { title: qsTr("Finding your way"), keys: [
-                            { keys: "T", action: qsTr("Contents") },
-                            { keys: "Ctrl+N", action: qsTr("Notebook: bookmarks, highlights and notes") },
-                            { keys: "G", action: qsTr("Skim the book, or go to a page") },
-                            { keys: "/  Ctrl+F", action: qsTr("Find in the book") },
-                            { keys: "N  Shift+N", action: qsTr("Next or previous match") },
-                            { keys: "Backspace", action: qsTr("Back after a jump; Shift+Backspace on again") },
-                            { keys: "Tab  Enter", action: qsTr("Choose a link or note on the page, and open it") } ] },
-                        { title: qsTr("Marking"), keys: [
-                            { keys: "B", action: qsTr("Bookmark the page, or remove its bookmark") },
-                            { keys: "H", action: qsTr("Highlight the words chosen; click one for a note or a color") },
-                            { keys: "Ctrl+C", action: qsTr("Copy the selected words") },
-                            { keys: "Delete", action: qsTr("In the notebook: remove a bookmark or highlight") },
-                            { keys: "C", action: qsTr("In the notebook: copy it all as Markdown") } ] },
-                        { title: qsTr("Comics and PDFs"), keys: [
-                            { keys: "D  W  I", action: qsTr("Two pages, fit to the width, tint like the theme") },
-                            { keys: "C", action: qsTr("Trim the white margins of a PDF's or comic's pages") },
-                            { keys: "V", action: qsTr("Read a comic panel by panel, or whole pages") },
-                            { keys: "R", action: qsTr("Read a comic or PDF right to left, as manga, or left to right") },
-                            { keys: "Ctrl+scroll", action: qsTr("Zoom a page around the pointer") } ] },
-                        { title: qsTr("Library"), keys: [
-                            { keys: "O", action: qsTr("Open a book or document") },
-                            { keys: "Enter  Delete", action: qsTr("Open or forget a book in the library") },
-                            { keys: "S  Tab  /  V", action: qsTr("Library: covers or a list, the order, which books, search") },
-                            { keys: "M", action: qsTr("Library: mark a book finished, or not") },
-                            { keys: "Esc", action: qsTr("Back to the library") },
-                            { keys: "?  Q", action: qsTr("Show or hide the shortcuts; quit") } ] }
-                    ]
-                    delegate: ColumnLayout {
-                        id: group
-                        required property var modelData
-                        Layout.alignment: Qt.AlignTop
-                        spacing: 5
-                        Label {
-                            text: group.modelData.title
-                            font.bold: true
-                            color: win.muted
-                        }
-                        GridLayout {
-                            columns: 2
-                            columnSpacing: 20
-                            rowSpacing: 5
-                            Repeater {
-                                model: group.modelData.keys
-                                delegate: Label {
-                                    required property var modelData
-                                    required property int index
-                                    // Keys in the first column, what they do in the second.
-                                    Layout.row: index
-                                    Layout.column: 0
-                                    text: modelData.keys
-                                    color: theme.accent
-                                    font.bold: true
-                                }
-                            }
-                            Repeater {
-                                model: group.modelData.keys
-                                delegate: Label {
-                                    required property var modelData
-                                    required property int index
-                                    Layout.row: index
-                                    Layout.column: 1
-                                    text: modelData.action
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    NumberAnimation {
+        id: themeFadeOut
+        target: themeFade
+        property: "opacity"
+        from: 1
+        to: 0
+        duration: 400
+        easing.type: Easing.InOutQuad
+        onFinished: themeFade.source = ""
     }
 }
