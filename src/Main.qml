@@ -1000,6 +1000,7 @@ ApplicationWindow {
         const r = prose.positionToRectangle(selectionBar.start)
         const at = prose.mapToItem(Overlay.overlay, r.x, r.y)
         selectionBar.anchorY = at.y
+        selectionBar.anchorBelow = at.y + win.readingSize * 2
         selectionBar.anchorX = prose.mapToItem(Overlay.overlay, prose.width / 2, 0).x
         selectionBar.open()
     }
@@ -1013,6 +1014,7 @@ ApplicationWindow {
         const at = sheet.mapToItem(Overlay.overlay, left + area.width / c.width * sheet.width / 2, top)
         selectionBar.anchorX = at.x
         selectionBar.anchorY = at.y
+        selectionBar.anchorBelow = at.y + area.height / c.height * sheet.height + 10
         selectionBar.open()
     }
     function selectedText() {
@@ -3096,7 +3098,13 @@ ApplicationWindow {
         // just chosen: fixed as it opens, so choosing a color or Note, which
         // keeps the highlight, doesn't reshape the bar as it fades.
         property bool editing: false
-        onAboutToShow: editing = highlight >= 0
+        onAboutToShow: {
+            editing = highlight >= 0
+            // A note shown for the pointer resting on its highlight gives way
+            // to the bar, which opens over the same words.
+            if (note.visible && note.peek)
+                note.close()
+        }
         property int start: 0
         property int end: 0
         // On a PDF's page, which page and the area marked; -1 in a book's text.
@@ -3105,7 +3113,10 @@ ApplicationWindow {
         property real anchorX: 0
         property real anchorY: 0
         x: Math.round(Math.max(8, Math.min(win.width - width - 8, anchorX - width / 2)))
-        y: Math.round(anchorY - height - 10 < 8 ? anchorY + win.readingSize * 2 : anchorY - height - 10)
+        // Where it goes when there is no room above: under the first line
+        // chosen, or under the area marked on a PDF's page.
+        property real anchorBelow: 0
+        y: Math.round(anchorY - height - 10 < 8 ? Math.min(win.height - height - 8, anchorBelow) : anchorY - height - 10)
         modal: false
         dim: false
         focus: true

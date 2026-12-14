@@ -3219,6 +3219,72 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
+    // A text file opened after a book with a heading is set in the reading
+    // type, not the heading's; and the note a highlight shows the resting
+    // pointer gives way to the bar a click opens on it.
+    void windowSetsATextFileInItsOwnType() {
+        QTemporaryDir dir, files;
+        Translator translator(dir.path() + "/language");
+        Theme theme(dir.path());
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("omaread", backend.createPageProvider());
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        backend.setTransition("none");
+
+        backend.openFile(writeText(files.filePath("story.md"), "# Story\n\nA paragraph under the heading.\n"));
+        QTRY_VERIFY(backend.isOpen());
+        auto *prose = item(window->contentItem(), "prose");
+        QVERIFY(prose);
+        auto *document = prose->property("textDocument").value<QQuickTextDocument *>()->textDocument();
+        const auto first = [&] { return document->firstBlock().begin().fragment().charFormat(); };
+        QTRY_VERIFY(first().fontWeight() > QFont::Normal);
+
+        const QString words = "Plain words, in a file with no type of its own, and enough of them to fill a line or two.";
+        backend.openFile(writeText(files.filePath("plain.txt"), words.toUtf8() + "\n\nA second paragraph.\n"));
+        QTRY_VERIFY(prose->property("text").toString().startsWith("Plain words"));
+        QTRY_VERIFY(!first().hasProperty(QTextFormat::FontWeight));
+        QVERIFY(!first().hasProperty(QTextFormat::FontSizeAdjustment));
+
+        // A highlight on its first words keeps its paint through that.
+        const int index = backend.addHighlight(0, 11, "Plain words", "yellow");
+        backend.setHighlightNote(index, "A note");
+        QTRY_VERIFY(first().background().style() != Qt::NoBrush);
+        QMetaObject::invokeMethod(prose, "typeset");
+        QVERIFY(first().background().style() != Qt::NoBrush);
+
+        QRectF letter;
+        QMetaObject::invokeMethod(prose, "positionToRectangle", Q_RETURN_ARG(QRectF, letter), Q_ARG(int, 3));
+        const QPoint onWords = prose->mapToScene(letter.center()).toPoint();
+        QTest::mouseMove(window, onWords + QPoint(0, 80));
+        QTest::mouseMove(window, onWords);
+        QObject *note = window->findChild<QObject *>("note");
+        QVERIFY(note);
+        QTRY_VERIFY(note->property("visible").toBool());
+        QVERIFY(note->property("peek").toBool());
+        QTest::mouseClick(window, Qt::LeftButton, {}, onWords);
+        QObject *bar = window->findChild<QObject *>("selectionBar");
+        QVERIFY(bar);
+        QTRY_VERIFY(bar->property("visible").toBool());
+        QTRY_VERIFY(!note->property("visible").toBool());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
     void windowShowsAChaptersImagesAfterAJump() {
         QTemporaryDir dir, files;
         Translator translator(dir.path() + "/language");

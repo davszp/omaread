@@ -76,11 +76,21 @@ Item {
             onReleased: mouse => {
                 if (sheet.hasSelection) {
                     sheet.selectionMade(sheet.selected)
-                } else {
-                    const at = backend.pageHighlightAt(sheet.page, mouse.x / full.width, mouse.y / full.height)
-                    if (at >= 0)
-                        sheet.highlightClicked(at)
+                    return
                 }
+                // A click, not a drag: on a link it follows it. The links take
+                // no presses of their own, so a drag can begin on one, as
+                // across the lines of a contents page.
+                const x = mouse.x / full.width, y = mouse.y / full.height
+                const link = backend.links.find(l => l.page === sheet.page && x >= l.x && x <= l.x + l.width
+                                                     && y >= l.y && y <= l.y + l.height)
+                if (link) {
+                    sheet.follow(link.target, link.url)
+                    return
+                }
+                const at = backend.pageHighlightAt(sheet.page, x, y)
+                if (at >= 0)
+                    sheet.highlightClicked(at)
             }
             onPositionChanged: mouse => {
                 const x = Math.max(0, Math.min(start.x, mouse.x)), y = Math.max(0, Math.min(start.y, mouse.y))
@@ -130,14 +140,13 @@ Item {
 
         Repeater {
             model: backend.links.filter(link => link.page === sheet.page)
-            delegate: MouseArea {
+            delegate: Item {
                 required property var modelData
                 x: modelData.x * full.width
                 y: modelData.y * full.height
                 width: modelData.width * full.width
                 height: modelData.height * full.height
-                cursorShape: Qt.PointingHandCursor
-                onClicked: sheet.follow(modelData.target, modelData.url)
+                HoverHandler { cursorShape: Qt.PointingHandCursor }
             }
         }
 

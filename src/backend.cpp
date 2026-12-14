@@ -2148,8 +2148,30 @@ void Backend::loadImages(QQuickTextDocument *document) {
 }
 
 void Backend::typeset(QQuickTextDocument *document, double lineHeight, double paragraphGap, bool justify) {
-    if (document)
-        Layout::typeset(document->textDocument(), lineHeight, paragraphGap, justify,
+    if (!document)
+        return;
+    // Plain text put in place of a book's takes on the type its first words
+    // were set in, a heading's size and weight among it: Qt keeps the format
+    // at the cursor. A text file has none of its own.
+    // Only a font's properties count: a highlight painted on the first words
+    // is a format too, and stays.
+    if (QTextDocument *text = document->textDocument(); m_book && m_book->kind == Book::Kind::Text) {
+        QTextBlock block = text->begin();
+        while (block.isValid() && block.begin().atEnd())
+            block = block.next();
+        if (block.isValid()) {
+            const QTextCharFormat format = block.begin().fragment().charFormat();
+            if (format.hasProperty(QTextFormat::FontSizeAdjustment) || format.hasProperty(QTextFormat::FontPointSize)
+                || format.hasProperty(QTextFormat::FontPixelSize) || format.hasProperty(QTextFormat::FontWeight)
+                || format.hasProperty(QTextFormat::FontItalic) || format.hasProperty(QTextFormat::FontFamilies)
+                || format.hasProperty(QTextFormat::FontCapitalization)) {
+                QTextCursor all(text);
+                all.select(QTextCursor::Document);
+                all.setCharFormat(QTextCharFormat());
+            }
+        }
+    }
+    Layout::typeset(document->textDocument(), lineHeight, paragraphGap, justify,
                         m_book && m_book->kind == Book::Kind::Markdown);
 }
 
