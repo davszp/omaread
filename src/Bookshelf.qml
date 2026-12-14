@@ -353,6 +353,11 @@ Flickable {
         // between the books, as a shelf filled by hand is; the last row
         // stands as it falls, from the start.
         const gap = faceOut ? 16 : 2
+        // While the case grows or shrinks the room is left at the far side
+        // instead, but for the first and last of the way: shared out, every
+        // book of a shelf would step aside at once each time one more came
+        // up to it or left it, and the whole case go by fits and starts.
+        const spread = moving ? Math.pow(2 * grown - 1, 4) : 1
         for (let first = 0; first < slots.length;) {
             let last = first
             while (last + 1 < slots.length && slots[last + 1].row === slots[first].row)
@@ -360,7 +365,7 @@ Flickable {
             if (slots[first].row < row && last > first) {
                 const spare = (across - inset) - (slots[last].x + slots[last].span - gap)
                 for (let i = first; i <= last; ++i)
-                    slots[i].x += Math.round(spare * (i - first) / (last - first))
+                    slots[i].x += Math.round(spare * spread * (i - first) / (last - first))
             }
             first = last + 1
         }
