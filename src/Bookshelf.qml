@@ -1141,17 +1141,6 @@ Flickable {
                             antialiasing: spine.leaning
                         }
                     }
-                    // Finished: a dot at the foot, in the accent. Cover out,
-                    // the cover's own mark says it.
-                    Rectangle {
-                        visible: slot.modelData.finished === true && !shelf.faceOut
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        y: Math.round(spine.height * 0.955) - height / 2
-                        width: Math.max(Math.min(6, spine.width - 2), Math.round(spine.width * 0.22))
-                        height: width
-                        radius: width / 2
-                        color: theme.accent
-                    }
                 }
 
                 // The front cover, edge on until the book turns.
