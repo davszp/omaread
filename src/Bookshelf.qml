@@ -810,6 +810,11 @@ Flickable {
             // How far it's turned: as it stands, or held out to show its cover.
             property real angle: held ? shelf.turned : shelf.resting
             Behavior on angle { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+            // Turned part way, and in view or nearly: its spine and its cover
+            // are then each drawn whole and turned as one picture, which
+            // books out of sight needn't keep.
+            readonly property bool pictured: angle > 1 && angle < 89
+                && y + height > shelf.contentY - height && y < shelf.contentY + shelf.height + height
             readonly property real spineShown: spineWidth * Math.cos(angle * Math.PI / 180)
             readonly property real coverShown: coverWidth * Math.sin(angle * Math.PI / 180)
 
@@ -869,6 +874,15 @@ Flickable {
                     readonly property color gilt: Qt.tint(darkCloth ? "#f4f1ea" : theme.foreground, Qt.rgba(gold.r, gold.g, gold.b, 0.55))
                     readonly property color gold: theme.colors.yellow || theme.accent
                     antialiasing: true
+                    // Turned from the eye it's drawn a third as wide or less:
+                    // its rules and letters, each set for its full width and
+                    // squeezed to that one by one, came out broken and in
+                    // steps. Drawn whole first, a little past its edges so
+                    // those are soft too, and then turned as one picture.
+                    layer.enabled: slot.pictured
+                    layer.smooth: true
+                    layer.mipmap: true
+                    layer.sourceRect: Qt.rect(-2, -2, width + 4, height + 4)
                     transform: Rotation {
                         origin.x: spine.width
                         origin.y: spine.height / 2
@@ -1149,6 +1163,12 @@ Flickable {
                     // the chosen book, one held out or under the pointer, and
                     // any that's turned; not hundreds kept for spines alone.
                     active: visible || slot.current || slot.held || hover.containsMouse
+                    // Turned, its edges and the line round it would be cut in
+                    // steps: drawn whole, a little past its edges, and turned
+                    // as one picture, as its spine is.
+                    layer.enabled: slot.pictured
+                    layer.smooth: true
+                    layer.sourceRect: Qt.rect(-2, -2, width + 4, height + 4)
                     transform: Rotation {
                         origin.x: 0
                         origin.y: front.height / 2
