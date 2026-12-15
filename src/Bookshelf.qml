@@ -881,7 +881,11 @@ Flickable {
                     // those are soft too, and then turned as one picture.
                     layer.enabled: slot.pictured
                     layer.smooth: true
-                    layer.mipmap: true
+                    // As tall as it's shown and twice as wide: as wide as it
+                    // is, it would be shrunk to a third in one go, which blurs
+                    // its letters or breaks them.
+                    layer.textureSize: Qt.size(Math.ceil((width + 4) * Math.max(0.3, Math.cos(shelf.resting * Math.PI / 180)) * 2 * Screen.devicePixelRatio),
+                                               Math.ceil((height + 4) * Screen.devicePixelRatio))
                     layer.sourceRect: Qt.rect(-2, -2, width + 4, height + 4)
                     transform: Rotation {
                         origin.x: spine.width
@@ -980,10 +984,12 @@ Flickable {
                     }
                     // A double rule across the head and foot, printed in the
                     // title's ink, its two lines close as a jacket's are. The
-                    // plain cover has none: its picture and title alone.
+                    // plain cover has none: its picture and title alone. Nor has
+                    // a book standing cover out: so little of its spine shows
+                    // that its rules are only marks at its corners.
                     readonly property bool flat: shelf.spineStyle === "cover"
                     Repeater {
-                        model: shelf.spineStyle === "cloth" || spine.flat ? 0 : 4
+                        model: shelf.spineStyle === "cloth" || spine.flat || shelf.faceOut ? 0 : 4
                         delegate: Rectangle {
                             required property int index
                             readonly property int head: Math.round(spine.height * 0.07)
@@ -1005,7 +1011,7 @@ Flickable {
                     // Cloth is ruled in gilt instead, a thick line and a thin one
                     // inside it, as a library binding is.
                     Repeater {
-                        model: shelf.spineStyle === "cloth" ? 4 : 0
+                        model: shelf.spineStyle === "cloth" && !shelf.faceOut ? 4 : 0
                         delegate: Rectangle {
                             required property int index
                             readonly property bool thick: index === 0 || index === 3
@@ -1135,9 +1141,10 @@ Flickable {
                             antialiasing: spine.leaning
                         }
                     }
-                    // Finished: a dot at the foot, in the accent.
+                    // Finished: a dot at the foot, in the accent. Cover out,
+                    // the cover's own mark says it.
                     Rectangle {
-                        visible: slot.modelData.finished === true
+                        visible: slot.modelData.finished === true && !shelf.faceOut
                         anchors.horizontalCenter: parent.horizontalCenter
                         y: Math.round(spine.height * 0.955) - height / 2
                         width: Math.max(Math.min(6, spine.width - 2), Math.round(spine.width * 0.22))
