@@ -3600,7 +3600,6 @@ private slots:
         QVERIFY(QTest::qWaitForWindowActive(window));
         QTRY_VERIFY(window->property("settled").toBool());
         auto *bookshelf = item(window->contentItem(), "bookshelf");
-        auto *tag = item(window->contentItem(), "shelfShowingTag");
         auto *menu = window->findChild<QObject *>("sortMenu");
         QVERIFY(menu);
         const auto shown = [&] { return window->property("shelf").toList().size(); };
@@ -3652,12 +3651,13 @@ private slots:
         QCOMPARE(types(), QStringList({"books"}));
         QCOMPARE(shown(), 1);
         QTRY_COMPARE(bookshelf->property("count").toInt(), 1);
-        QTRY_VERIFY(tag->isVisible());
+        // The shelf itself says nothing of it: no tag in its corner.
+        QVERIFY(!item(window->contentItem(), "shelfShowingTag"));
         QCOMPARE(window->property("showingName").toString(), QString("Books"));
         QTest::keyClick(window, Qt::Key_T);
         QCOMPARE(types(), QStringList({"documents"}));
         QCOMPARE(shown(), 2);
-        // With a filter too, both must hold, and the tag names both.
+        // With a filter too, both must hold, and both are named.
         QTest::keyClick(window, Qt::Key_Tab);
         QCOMPARE(backend.libraryFilter(), QString("reading"));
         QCOMPARE(shown(), 0);
@@ -3667,7 +3667,6 @@ private slots:
         QTest::keyClick(window, Qt::Key_T);
         QCOMPARE(backend.libraryHidden(), QStringList());
         QCOMPARE(shown(), 3);
-        QTRY_VERIFY(!tag->isVisible());
 
         // A type the library doesn't hold stays hidden through all of it,
         // and hides nothing here.
@@ -3686,7 +3685,6 @@ private slots:
         backend.forgetPath(books.filePath("novel.epub"));
         QCOMPARE(shown(), 2);
         QVERIFY(!window->property("typesHidden").toBool());
-        QTRY_VERIFY(!tag->isVisible());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

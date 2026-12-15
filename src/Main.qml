@@ -1944,35 +1944,6 @@ ApplicationWindow {
                     }
                 }
 
-                // On the shelf, with no title to say it, which books it holds when
-                // not every one: a tag in the corner, the bar a click away.
-                Rectangle {
-                    objectName: "shelfShowingTag"
-                    anchors.right: parent.right
-                    anchors.bottom: parent.bottom
-                    anchors.margins: 16
-                    z: 2
-                    visible: parent.cased && win.showingName !== "" && !shelfFindBar.visible && backend.library.length > 0
-                    implicitWidth: tagLabel.implicitWidth + 24
-                    implicitHeight: Math.round(win.uiSize * 2.2)
-                    radius: height / 2
-                    color: tagArea.containsMouse ? theme.accent : win.panel
-                    border.color: theme.accent
-                    Label {
-                        id: tagLabel
-                        anchors.centerIn: parent
-                        text: win.showingName + "  " + win.number(win.shelf.length)
-                        color: tagArea.containsMouse ? theme.accentForeground : theme.accent
-                    }
-                    MouseArea {
-                        id: tagArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: { win.searchOpen = true; shelfSearch.forceActiveFocus() }
-                    }
-                }
-
                 // Searching the library, as a book is searched, and which books
                 // and in what order: / brings the bar up along the foot, the shelf
                 // narrows as words are typed or a filter is chosen, Enter opens
