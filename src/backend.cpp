@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <tuple>
 #include <cmath>
+#include <filesystem>
 
 #include "layout.h"
 #include "portalfilepicker.h"
@@ -98,7 +99,9 @@ Backend::Backend(const QString &stateDirectory, FilePicker *picker, QObject *par
     connect(&m_pageTimer, &QTimer::timeout, this, &Backend::countPages);
     connect(m_picker, &FilePicker::openSelected, this, &Backend::openUrl);
     connect(m_picker, &FilePicker::failed, this, [this](const QString &message) { setProblem(Problem::Picker, message); });
-    readState();
+    m_canSave = readState();
+    if (!m_canSave)
+        setProblem(Problem::LibraryUnreadable, m_stateFile);
     // After the window has what it needs: the folders, then the covers.
     QTimer::singleShot(0, this, [this] {
         scanFolders();
@@ -115,18 +118,25 @@ Backend::~Backend() {
         save();
 }
 
-void Backend::readState() {
+bool Backend::readState() {
     QFile file(m_stateFile);
-    if (!file.open(QIODevice::ReadOnly))
-        return;
+    if (!file.open(QIODevice::ReadOnly)) {
+        // Only a missing file means a new library. A save can replace a file
+        // that we have no permission to read, taking every old note with it.
+        std::error_code error;
+        return std::filesystem::symlink_status(file.filesystemFileName(), error).type()
+               == std::filesystem::file_type::not_found;
+    }
     const QByteArray written = file.readAll();
+    if (file.error() != QFileDevice::NoError)
+        return false;
     QJsonParseError parsed;
     const QJsonDocument document = QJsonDocument::fromJson(written, &parsed);
     // A library that can't be read, cut short by a full disk or edited by
     // hand, is set aside before the next save writes over it: the highlights
     // and notes in it are still there for whoever can mend it.
     if (!written.trimmed().isEmpty() && (parsed.error != QJsonParseError::NoError || !document.isObject()))
-        QFile::copy(m_stateFile, m_stateFile + ".broken-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss"));
+        return QFile::copy(m_stateFile, m_stateFile + ".broken-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss"));
     const QJsonObject state = document.object();
     m_textScale = std::clamp(state.value("textScale").toDouble(defaultTextScale), 0.8, 4.0);
     m_tintPages = state.value("tintPages").toBool();
@@ -199,10 +209,15 @@ void Backend::readState() {
         if (!entry.path.isEmpty())
             m_library << entry;
     }
+    return true;
 }
 
 void Backend::save() {
     m_saveTimer.stop();
+    if (!m_canSave) {
+        setProblem(Problem::LibraryUnreadable, m_stateFile);
+        return;
+    }
     QJsonArray books;
     for (const Entry &entry : std::as_const(m_library))
         books.append(QJsonObject{{"path", entry.path},         {"title", entry.title},
@@ -316,6 +331,8 @@ QVariantList Backend::listLibrary() const {
     for (const Entry &entry : m_library) {
         if (entry.hidden)
             continue;
+        const QString cover = coverFile(entry.path, entry.kind);
+        const bool sameCover = entry.toneOf == QFileInfo(cover).fileName();
         const double progress =
             entry.progress >= 0 ? entry.progress
             : entry.sections <= 0 ? 0
@@ -345,14 +362,13 @@ QVariantList Backend::listLibrary() const {
                             {"seriesIndex", volumes.value(entry.series) > 1 ? entry.seriesIndex : 0.0},
                             // How long it is, in words; 0 until counted.
                             {"length", entry.lengthOf == fileStamp(entry.path) ? double(entry.length) : 0.0},
-                            {"tone", entry.toneOf == QFileInfo(coverFile(entry.path)).fileName() ? entry.tone : QString()},
+                            {"tone", sameCover ? entry.tone : QString()},
                             // How light its spine's edge of the cover is; -1 until known.
-                            {"edge", entry.toneOf == QFileInfo(coverFile(entry.path)).fileName() ? entry.edge : -1.0},
+                            {"edge", sameCover ? entry.edge : -1.0},
                             {"edgeSpread", entry.edgeSpread},
-                            {"cover", QFileInfo::exists(coverFile(entry.path))
-                                          ? QUrl::fromLocalFile(coverFile(entry.path)).toString() : QString()},
+                            {"cover", QFileInfo::exists(cover) ? QUrl::fromLocalFile(cover).toString() : QString()},
                             // Its shape, so a cover shown whole is laid out at it; 0 without one.
-                            {"aspect", coverAspect(coverFile(entry.path))}};
+                            {"aspect", coverAspect(cover)}};
     }
     return list;
 }
@@ -368,6 +384,8 @@ QString Backend::error() const {
     case Problem::Empty: return tr("%1 has nothing in it to read.").arg(name);
     case Problem::Protected: return tr("%1 is copy-protected, so Omaread can't open it.").arg(name);
     case Problem::Picker: return m_problemDetail;
+    case Problem::LibraryUnreadable:
+        return tr("Couldn't read %1. Saving is disabled until you reopen Omaread.").arg(m_problemDetail);
     case Problem::Unsaved:
         return tr("Your places, highlights and notes couldn't be saved in %1.").arg(QFileInfo(m_problemDetail).path());
     }
@@ -553,10 +571,8 @@ double Backend::progress() const {
     const int count = sectionCount();
     if (count == 0)
         return 0;
-    if (paged()) {
-        const int last = m_spread ? std::min(m_section + 2, count) : m_section + 1;
-        return std::clamp(double(last) / count, 0.0, 1.0);
-    }
+    if (paged())
+        return double(m_section + step()) / count;
     // By words, and only of the book's text: a title page weighs nothing and
     // a long chapter more than a short one.
     const qint64 total = m_book->totalWords();
@@ -793,16 +809,39 @@ void Backend::setJustify(bool justify) {
     scheduleSave();
 }
 
+// Page turns, progress, links and search must agree on which pages are
+// visible. A wide drawing stands alone, as does a page read panel by panel.
+int Backend::pageStep(int page) const {
+    if (!paged() || !m_spread || m_panelView || page < 0 || page + 1 >= sectionCount())
+        return 1;
+    const double wide = m_book->usualAspect * 1.5;
+    return wide > 0 && (m_book->aspects[page] > wide || m_book->aspects[page + 1] > wide) ? 1 : 2;
+}
+
 void Backend::setSpread(bool spread) {
     if (spread == m_spread)
         return;
     m_spread = spread;
     emit settingsChanged();
+    updateSpread();
+    scheduleSave();
+}
+
+void Backend::setPanelView(bool enabled) {
+    if (!paged() || enabled == m_panelView)
+        return;
+    m_panelView = enabled;
+    updateSpread();
+}
+
+void Backend::updateSpread() {
+    if (!paged())
+        return;
     updateLinks();
     emit sectionChanged();
     emit hitChanged();
     emit positionChanged();
-    scheduleSave();
+    remember();
 }
 
 void Backend::setInk(const QColor &ink) {
@@ -830,7 +869,7 @@ void Backend::updateLinks() {
     m_links.clear();
     if (!m_book || m_book->kind != Book::Kind::Pdf)
         return;
-    const int last = m_spread ? std::min(m_section + 1, sectionCount() - 1) : m_section;
+    const int last = m_section + step() - 1;
     for (int page = m_section; page <= last; ++page) {
         for (const PageLink &link : m_book->pageLinks(page)) {
             QVariantMap map = area(page, link.rect);
@@ -921,6 +960,7 @@ void Backend::loaded(int generation, const QString &path, const Loaded &result) 
         save();
 
     m_book = result.book;
+    m_panelView = false;
     m_openings.clear();
     m_contentsWaiting = false;
     m_open->set(m_book);
@@ -1118,17 +1158,24 @@ double Backend::coverAspect(const QString &file) const {
     return aspect;
 }
 
-QString Backend::coverFile(const QString &path) const {
+QString Backend::coverFile(const QString &path, const QString &kind) const {
     const QFileInfo info(path);
     // A changed file is a new cover.
     const QByteArray key = path.toUtf8() + '|' + QByteArray::number(info.size()) + '|'
                            + QByteArray::number(info.lastModified().toMSecsSinceEpoch());
-    return m_coverDirectory + '/' + QCryptographicHash::hash(key, QCryptographicHash::Sha1).toHex() + ".jpg";
+    // Older releases cached even password-protected pages. Only show a PDF
+    // thumbnail after the book has been checked by this version.
+    const QString prefix = kind == "pdf" ? "pdf-" : "";
+    return m_coverDirectory + '/' + prefix + QCryptographicHash::hash(key, QCryptographicHash::Sha1).toHex() + ".jpg";
 }
 
 
 void Backend::saveCover(const std::shared_ptr<Book> &book) {
-    const QString file = coverFile(book->path);
+    if (book->encrypted) {
+        QFile::remove(coverFile(book->path));
+        return;
+    }
+    const QString file = coverFile(book->path, book->kindName());
     if (QFileInfo::exists(file))
         return;
     m_coverTried.insert(book->path, fileStamp(book->path));
@@ -1166,7 +1213,7 @@ void Backend::fillCovers() {
     // again, and its title still only its file's name.
     const auto it = std::find_if(m_library.begin(), m_library.end(), [&](const Entry &entry) {
         return !entry.hidden && QFileInfo::exists(entry.path)
-               && (!QFileInfo::exists(coverFile(entry.path)) || (entry.opened == 0 && entry.sections == 0))
+               && (!QFileInfo::exists(coverFile(entry.path, entry.kind)) || (entry.opened == 0 && entry.sections == 0))
                && m_coverTried.value(entry.path) != fileStamp(entry.path);
     });
     if (it == m_library.end()) {
@@ -1175,6 +1222,7 @@ void Backend::fillCovers() {
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         for (auto tried = m_coverTried.cbegin(); tried != m_coverTried.cend(); ++tried)
             if (!QFileInfo::exists(coverFile(tried.key()))
+                && !QFileInfo::exists(coverFile(tried.key(), "pdf"))
                 && now - QFileInfo(tried.key()).lastModified().toMSecsSinceEpoch() < 30000) {
                 m_coverRetry.start();
                 break;
@@ -1184,7 +1232,8 @@ void Backend::fillCovers() {
         fillLengths();
         return;
     }
-    const QString path = it->path, file = coverFile(path), directory = m_coverDirectory;
+    const QString path = it->path, file = coverFile(path, it->kind), directory = m_coverDirectory;
+    const QString legacy = coverFile(path);
     m_coverTried.insert(path, fileStamp(path));
     m_coverBusy = true;
     struct Found {
@@ -1208,13 +1257,19 @@ void Backend::fillCovers() {
         libraryFilled();
         fillCovers();
     });
-    watcher->setFuture(QtConcurrent::run([path, file, directory] {
+    watcher->setFuture(QtConcurrent::run([path, file, legacy, directory] {
         Found found;
         Book::Error error = Book::Error::None;
         const auto book = Book::load(path, 0, &error);
+        if (error == Book::Error::Locked || (book && book->encrypted)) {
+            QFile::remove(legacy);
+            return found;
+        }
         if (!book)
             return found;
         found = {book->title, book->author, book->kindName(), book->sectionCount(), false};
+        if (file != legacy && QFileInfo::exists(legacy))
+            QFile::rename(legacy, file);
         if (QFileInfo::exists(file)) {
             found.cover = true;
             return found;
@@ -1296,7 +1351,7 @@ void Backend::fillTones() {
         return;
     QList<std::pair<QString, QString>> wanted;
     for (const Entry &entry : std::as_const(m_library)) {
-        const QString file = coverFile(entry.path);
+        const QString file = coverFile(entry.path, entry.kind);
         if ((entry.toneOf != QFileInfo(file).fileName() || entry.edge < 0) && !m_toneTried.contains(file)
             && QFileInfo::exists(file))
             wanted.append({entry.path, file});
@@ -1314,7 +1369,7 @@ void Backend::fillTones() {
         bool changed = false;
         for (const auto &[path, file, tone, edge] : watcher->result())
             for (Entry &entry : m_library)
-                if (entry.path == path && coverFile(path) == file) {
+                if (entry.path == path && coverFile(path, entry.kind) == file) {
                     entry.tone = tone;
                     entry.edge = edge.first;
                     entry.edgeSpread = edge.second;
@@ -1427,8 +1482,15 @@ void Backend::scanFolders() {
     QSet<QString> found;
     QStringList watched;
     for (const QString &folder : std::as_const(m_folders)) {
-        if (!QFileInfo(folder).isDir())
+        if (!QFileInfo(folder).isDir()) {
+            // ~/Books may first be created while the library is on screen.
+            // Watch for it without scanning the rest of the home directory.
+            QString parent = QFileInfo(folder).absolutePath();
+            while (parent != "/" && !QFileInfo(parent).isDir())
+                parent = QFileInfo(parent).absolutePath();
+            watched << parent;
             continue;
+        }
         watched << folder;
         QDirIterator it(folder, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable,
                         QDirIterator::Subdirectories);
@@ -1444,6 +1506,7 @@ void Backend::scanFolders() {
             found.insert(info.absoluteFilePath());
         }
     }
+    watched.removeDuplicates();
     if (!watched.isEmpty())
         m_watcher.addPaths(watched);
     bool changed = false;
@@ -1496,6 +1559,7 @@ void Backend::close() {
     save();
     clearSearch();
     m_book.reset();
+    m_panelView = false;
     m_open->set(nullptr);
     m_section = 0;
     m_position = 0;
@@ -2032,7 +2096,7 @@ void Backend::remember() {
     m_library.first().position = m_position;
     m_library.first().progress = progress();
     // The end of the book's text: it's read.
-    if (!m_library.first().finished && m_library.first().progress >= 0.995) {
+    if (!m_library.first().finished && m_library.first().progress >= 1.0) {
         m_library.first().finished = true;
         m_library.first().finishedAt = QDateTime::currentMSecsSinceEpoch();
         emit statsChanged();
@@ -2089,7 +2153,7 @@ void Backend::showHit(int index) {
     m_hitIndex = index;
     if (index >= 0 && m_hits[index].section != m_section) {
         // A spread already showing the match's page stays as it is.
-        const bool shown = m_book->paged() && m_spread && m_hits[index].section == m_section + 1;
+        const bool shown = step() == 2 && m_hits[index].section == m_section + 1;
         if (!shown)
             goTo(m_hits[index].section, 0);
     }
@@ -2140,7 +2204,7 @@ QVariantList Backend::pageHits() const {
     QVariantList list;
     if (!paged())
         return list;
-    const int last = m_spread ? m_section + 1 : m_section;
+    const int last = m_section + step() - 1;
     for (int i = 0; i < m_hits.size(); ++i) {
         const SearchHit &hit = m_hits[i];
         if (hit.section < m_section || hit.section > last)

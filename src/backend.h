@@ -84,6 +84,9 @@ class Backend : public QObject {
     Q_PROPERTY(bool tintPages READ tintPages WRITE setTintPages NOTIFY settingsChanged)
     // Two pages side by side, as a printed book or comic opens.
     Q_PROPERTY(bool spread READ spread WRITE setSpread NOTIFY settingsChanged)
+    Q_PROPERTY(bool panelView READ panelView WRITE setPanelView NOTIFY sectionChanged)
+    Q_PROPERTY(int step READ step NOTIFY sectionChanged)
+    Q_PROPERTY(int stepBack READ stepBack NOTIFY sectionChanged)
     // How a page turns: one of transitions, "slide" by default.
     Q_PROPERTY(QString transition READ transition WRITE setTransition NOTIFY settingsChanged)
     Q_PROPERTY(QStringList transitions READ transitions CONSTANT)
@@ -221,6 +224,10 @@ public:
     void setInk(const QColor &ink);
     bool spread() const { return m_spread; }
     void setSpread(bool spread);
+    bool panelView() const { return m_panelView; }
+    void setPanelView(bool enabled);
+    int step() const { return pageStep(m_section); }
+    int stepBack() const { return pageStep(m_section - 2); }
     QString transition() const { return m_transition; }
     void setTransition(const QString &transition);
     static QStringList transitions() { return {"slide", "flip", "cover", "fade", "none"}; }
@@ -451,7 +458,7 @@ signals:
     void settingsChanged();
 
 private:
-    enum class Problem { None, Missing, Unreadable, Unsupported, Empty, Protected, Picker, Unsaved };
+    enum class Problem { None, Missing, Unreadable, Unsupported, Empty, Protected, Picker, Unsaved, LibraryUnreadable };
     struct Entry {
         QString path, title, author, kind;
         int section = 0, sections = 0;
@@ -509,12 +516,15 @@ private:
     void setTarget(int target);
     void updateText();
     void updateLinks();
+    int pageStep(int page) const;
+    void updateSpread();
     void showHit(int index);
     void remember();
     void scheduleSave();
-    void readState();
+    bool readState();
 
     QString m_stateFile;
+    bool m_canSave = true;
     FilePicker *m_picker = nullptr;
     QList<Entry> m_library;
     // The book last forgotten and where it stood, for it to be put back.
@@ -560,7 +570,7 @@ private:
     QTimer m_coverRetry;
     QTimer m_filledTimer;
     bool m_coverBusy = false;
-    QString coverFile(const QString &path) const;
+    QString coverFile(const QString &path, const QString &kind = {}) const;
     void fillCovers();
     // Each cover's color, found in the background from its saved image.
     QSet<QString> m_toneTried;
@@ -629,6 +639,7 @@ private:
     QString m_columnWidth = "medium";
     bool m_justify = false;
     bool m_spread = false;
+    bool m_panelView = false;
     // As on a Kindle, pages change at once until the reader picks a turn.
     QString m_transition = "none";
     QTimer m_saveTimer;

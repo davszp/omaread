@@ -69,6 +69,7 @@
   "Could not listen for the portal file picker response.": "Could not listen for the portal file picker response.",
   "Counting pages…": "Counting pages…",
   "Cover": "Cover",
+  "Couldn't read %1. Saving is disabled until you reopen Omaread.": "Couldn't read %1. Saving is disabled until you reopen Omaread.",
   "Ctrl+Enter to keep  ·  Esc to cancel": "Ctrl+Enter to keep  ·  Esc to cancel",
   "Documents": "Documents",
   "Edit": "Edit",

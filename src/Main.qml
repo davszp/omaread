@@ -155,25 +155,8 @@ ApplicationWindow {
     // What the notice's Undo does, when it has one: a book forgotten put back.
     property var undo: null
 
-    // The shape a paged book's pages mostly have, width over height.
-    readonly property real usualAspect: {
-        if (!backend.paged)
-            return 0
-        const shapes = backend.aspects.filter(a => a > 0).sort((a, b) => a - b)
-        return shapes.length > 0 ? shapes[Math.floor(shapes.length / 2)] : 0
-    }
-    // A page much wider than the others, a comic's title strip or a drawing
-    // across two pages, stands alone where pages are shown two at a time.
-    function standsAlone(page) { return usualAspect > 0 && fullAspect(page) > usualAspect * 1.5 }
-    // Whether a page is shown with the one after it.
-    function pairsWithNext(page) {
-        return backend.paged && backend.spread && !panelView && page >= 0 && page + 1 < backend.sectionCount
-            && !standsAlone(page) && !standsAlone(page + 1)
-    }
-    // How many pages a turn goes on by, and how many back: the pages before
-    // these may be two where these are one.
-    readonly property int step: pairsWithNext(backend.section) ? 2 : 1
-    readonly property int stepBack: pairsWithNext(backend.section - 2) ? 2 : 1
+    readonly property int step: backend.step
+    readonly property int stepBack: backend.stepBack
     // A paged book read right to left, as manga are: pages side by side and
     // page turns go the other way.
     readonly property bool bookRightToLeft: backend.paged && backend.rightToLeft
@@ -246,7 +229,7 @@ ApplicationWindow {
     // Panel view: a comic read a panel at a time, each zoomed to fill the
     // window, then on to the next page's first panel. A page without panels
     // is shown whole.
-    property bool panelView: false
+    readonly property bool panelView: backend.panelView
     property int panelIndex: 0
     property bool panelFromEnd: false
     readonly property var panels: {
@@ -261,7 +244,7 @@ ApplicationWindow {
         framePanel()
     }
     function setPanelView(on) {
-        panelView = on && backend.paged
+        backend.panelView = on
         panelIndex = 0
         if (!panelView) {
             zoom = 1
@@ -315,6 +298,9 @@ ApplicationWindow {
                 turn(1, () => view.contentY = to)
             } else if (backend.section + 1 < backend.sectionCount) {
                 jump(backend.section + 1, 0)
+            } else {
+                // Even a book that fits on one screen can be read to the end.
+                backend.position = 1
             }
             return
         }
@@ -735,7 +721,7 @@ ApplicationWindow {
         }
         turn(section > backend.section ? 1 : -1, () => {
             backend.goTo(section, position)
-            Qt.callLater(restore)
+            Qt.callLater(restoreAfterJump)
         })
     }
 
@@ -827,6 +813,12 @@ ApplicationWindow {
         id: turnTimeout
         interval: 150
         onTriggered: if (win.pendingTurn) { const waiting = win.pendingTurn; win.pendingTurn = null; waiting.action() }
+    }
+    function restoreAfterJump() {
+        restore()
+        // A short final chapter has no scroll change to report the last page.
+        if (!backend.paged && backend.section + 1 === backend.sectionCount && pageTops.length === 1)
+            backend.position = 1
     }
     function restore() {
         // In panel view, the place is the panel.
@@ -1221,7 +1213,7 @@ ApplicationWindow {
         // view still scrolled for the old one isn't the reader moving: taken
         // for it, a jump to a chapter's start landed as far down as the place left.
         function onBookChanged() {
-            win.restoring = true; win.panelView = false; win.zoom = 1; win.finding = false; win.screenStarted = Date.now(); Qt.callLater(win.restore)
+            win.restoring = true; win.zoom = 1; win.finding = false; win.screenStarted = Date.now(); Qt.callLater(win.restore)
             // A book opened some other way goes back to its shelf up close.
             if (backend.open)
                 win.overview = false

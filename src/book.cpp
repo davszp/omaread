@@ -390,7 +390,14 @@ std::shared_ptr<Book> Book::load(const QString &path, int id, Error *error, cons
         *error = Error::Empty;
         return nullptr;
     }
-    if (!book->paged()) {
+    if (book->paged()) {
+        QList<double> shapes = book->aspects;
+        shapes.removeIf([](double aspect) { return aspect <= 0; });
+        if (!shapes.isEmpty()) {
+            std::sort(shapes.begin(), shapes.end());
+            book->usualAspect = shapes[shapes.size() / 2];
+        }
+    } else {
         // Words are runs of letters and digits, outside the markup's tags,
         // counted a chapter to a core.
         const bool markup = book->kind == Kind::Epub;
@@ -723,6 +730,8 @@ QList<QRectF> Book::findPanels(const QImage &source, bool rightToLeft) {
 }
 
 QImage Book::cover(int height) const {
+    if (encrypted)
+        return {};
     QImage image;
     switch (kind) {
     case Kind::Epub: image = resource(m_coverPath); break;
@@ -796,6 +805,7 @@ bool Book::loadPdf(Error *error, const QString &password) {
         *error = password.isEmpty() ? Error::Locked : Error::WrongPassword;
         return false;
     }
+    encrypted = document->isEncrypted();
     const QString metaTitle = document->info("Title").simplified();
     if (!metaTitle.isEmpty())
         title = metaTitle;
@@ -1257,8 +1267,9 @@ bool Book::loadComic(Error *error) {
         const QString name = QFileInfo(entry.name).fileName();
         return !isImageName(entry.name) || name.startsWith('.') || entry.name.startsWith("__MACOSX/");
     });
-    // Pages are numbered by name, and page10 comes after page9.
-    QCollator collator;
+    // The C locale ignores numeric mode. Keep the same page order across
+    // language changes so a bookmark always refers to the same picture.
+    QCollator collator(QLocale::English);
     collator.setNumericMode(true);
     collator.setCaseSensitivity(Qt::CaseInsensitive);
     std::sort(entries.begin(), entries.end(),
@@ -1505,7 +1516,8 @@ QList<SearchHit> Book::search(const QString &words, const std::atomic_bool *canc
     if (needle.isEmpty())
         return hits;
     if (kind == Kind::Pdf) {
-        QMutexLocker lock(&m_pdfMutex);
+        // The worker owns this document and its pages. Taking the page
+        // lock here would block every turn until the search finished.
         const auto document = openPdf(path, m_password);
         for (int index = 0; document && index < document->numPages(); ++index) {
             if (cancel && *cancel)
@@ -1538,6 +1550,8 @@ QList<SearchHit> Book::search(const QString &words, const std::atomic_bool *canc
                 return line.join(' ').simplified();
             };
             for (const QRectF &rect : page->search(needle, Poppler::Page::IgnoreCase | Poppler::Page::IgnoreDiacritics)) {
+                if (cancel && *cancel)
+                    return hits;
                 SearchHit hit{index, occurrence++,
                               QRectF(rect.x() / size.width(), rect.y() / size.height(), rect.width() / size.width(),
                                      rect.height() / size.height()),

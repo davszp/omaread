@@ -6,8 +6,16 @@ import QtQuick.Layouts
 // A note on a highlight: Ctrl+Enter keeps it, Escape leaves it as it was.
 Popup {
     id: noteEditor
-    // The page has the keys again, not whatever had them before.
-    onClosed: if (backend.open) win.giveKeysBack()
+    // A second launch can hand us another book while this note is being
+    // written. Keep the original book and its highlights until Keep or Cancel.
+    onAboutToShow: {
+        backend.holdOpening(true)
+        noteInput.forceActiveFocus()
+    }
+    onClosed: {
+        backend.holdOpening(false)
+        if (backend.open) win.giveKeysBack()
+    }
     objectName: "noteEditor"
     // There and gone at once, as in Plain and Folio.
     enter: Transition {}
@@ -31,7 +39,6 @@ Popup {
     focus: true
     padding: 20
     background: DialogBackground {}
-    onAboutToShow: noteInput.forceActiveFocus()
     Shortcut { sequence: "Alt+C"; enabled: noteEditor.opened; onActivated: noteEditor.close() }
     Shortcut { sequence: "Alt+K"; enabled: noteEditor.opened; onActivated: noteEditor.keep() }
 
