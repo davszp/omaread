@@ -13,7 +13,7 @@ Popup {
     exit: Transition {}
 
     // The shortcuts list's groups, each a title and its keys.
-    readonly property var helpGroups: [
+    readonly property var groups: [
         { title: qsTr("Reading"), keys: [
             { keys: "Space  PgDn", action: qsTr("Next page") },
             { keys: "Shift+Space  PgUp", action: qsTr("Previous page") },
@@ -47,6 +47,7 @@ Popup {
             { keys: "Ctrl+scroll", action: qsTr("Zoom a page around the pointer") } ] },
         { title: qsTr("Library"), keys: [
             { keys: "O", action: qsTr("Open a book or document") },
+            { keys: "Space", action: qsTr("Hold to preview a book on the shelf") },
             { keys: "Enter  Delete", action: qsTr("Open or forget a book in the library") },
             { keys: "Ctrl+Z", action: qsTr("Put back the book just forgotten") },
             { keys: "S  Tab  /  V", action: qsTr("Library: the order, which books, search, and covers, a list or a shelf") },
@@ -57,6 +58,11 @@ Popup {
             { keys: "Esc", action: qsTr("Back to the library") },
             { keys: "?  Q", action: qsTr("Show or hide the shortcuts; quit") } ] }
     ]
+    // Put the current view first, even when the groups share two columns.
+    readonly property var mainGroups: backend.open ? [groups[0], groups[4]] : [groups[4], groups[0]]
+    readonly property var otherGroups: groups.slice(1, 4)
+    readonly property var helpGroups: backend.open ? groups : [groups[4]].concat(groups.slice(0, 4))
+    onAboutToShow: helpList.contentY = 0
     component HelpGroup: ColumnLayout {
         id: group
         required property var modelData
@@ -198,7 +204,7 @@ Popup {
                 Layout.alignment: Qt.AlignTop
                 spacing: 12
                 Repeater {
-                    model: helpGrid.wide ? [help.helpGroups[0], help.helpGroups[4]] : help.helpGroups
+                    model: helpGrid.wide ? help.mainGroups : help.helpGroups
                     delegate: HelpGroup {}
                 }
             }
@@ -207,7 +213,7 @@ Popup {
                 visible: helpGrid.wide
                 spacing: 12
                 Repeater {
-                    model: helpGrid.wide ? [help.helpGroups[1], help.helpGroups[2], help.helpGroups[3]] : []
+                    model: helpGrid.wide ? help.otherGroups : []
                     delegate: HelpGroup {}
                 }
             }

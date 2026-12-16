@@ -4016,7 +4016,7 @@ private slots:
         // have. Ctrl and the wheel step it too.
         const QString turn = backend.transition();
         backend.setTransition("fade");
-        const auto still = [&] { return !bookshelf->property("moving").toBool(); };
+        const auto still = [&] { return !bookshelf->property("resizingBooks").toBool(); };
         QTest::keyClick(window, Qt::Key_Minus);
         QTRY_COMPARE(backend.shelfHeight(), 175.0);
         QVERIFY(!still());
@@ -4546,6 +4546,17 @@ private slots:
         // Pages turn at once here; the turns themselves are tested below.
         backend.setTransition("none");
 
+        auto *help = window->findChild<QObject *>("help");
+        QVERIFY(help);
+        const auto firstGroup = [help] {
+            return help->property("helpGroups").value<QJSValue>().property(0).property("title").toString();
+        };
+        QTest::keyClick(window, '?');
+        QTRY_VERIFY(help->property("opened").toBool());
+        QCOMPARE(firstGroup(), QString("Library"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+
         // An empty library says how to start, and O asks for a file.
         QVERIFY(item(window->contentItem(), "empty")->isVisible());
         QTest::keyClick(window, Qt::Key_O);
@@ -4984,9 +4995,9 @@ private slots:
         QCOMPARE(backend.kind(), QString("markdown"));
         QCOMPARE(backend.section(), 2);
 
-        auto *help = window->findChild<QObject *>("help");
         QTest::keyClick(window, '?');
         QTRY_VERIFY(help->property("opened").toBool());
+        QCOMPARE(firstGroup(), QString("Reading"));
         // ? puts it away as it brought it.
         QTest::keyClick(window, '?');
         QTRY_VERIFY(!help->property("visible").toBool());
