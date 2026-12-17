@@ -2794,6 +2794,18 @@ private slots:
         QTest::qWait(100);
         QCOMPARE(view->property("contentY").toDouble(), markedTops[5].toDouble());
         QCOMPARE(backend.hitCount(), 1);
+
+        // Half a pixel of trailing space can put the last page's start
+        // just short of the maximum scroll offset. No extra turn is needed.
+        view->setProperty("contentHeight", markedTops.last().toDouble() + view->height() + 0.5);
+        QCoreApplication::processEvents();
+        view->setProperty("contentY", markedTops[markedTops.size() - 2]);
+        QVERIFY(!backend.library().first().toMap().value("finished").toBool());
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_COMPARE(view->property("contentY").toDouble(), markedTops.last().toDouble());
+        QCOMPARE(backend.progress(), 1.0);
+        backend.close();
+        QVERIFY(backend.library().first().toMap().value("finished").toBool());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

@@ -2335,7 +2335,11 @@ ApplicationWindow {
                                     placedY = contentY
                                 } else if (contentHeight > height && Math.abs(contentY - placedY) >= 1) {
                                     placedY = contentY
-                                    backend.position = contentY / (contentHeight - height)
+                                    // The last page can start a little before the
+                                    // scroll limit, with space below the last line.
+                                    const last = !backend.paged && backend.section + 1 === backend.sectionCount
+                                                 && contentY >= win.lastPageTop - 1
+                                    backend.position = last ? 1 : contentY / (contentHeight - height)
                                     win.tellCharacter()
                                 }
                             }
