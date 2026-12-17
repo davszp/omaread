@@ -356,6 +356,7 @@ QString writePdf(const QString &folder, int pages) {
     QPdfWriter writer(path);
     writer.setPageSize(QPageSize(QPageSize::A5));
     writer.setTitle("Paper");
+    writer.setAuthor("Ada Writer");
     QPainter painter(&writer);
     for (int page = 0; page < pages; ++page) {
         if (page > 0)
@@ -461,7 +462,7 @@ QString writeText(const QString &path, const QByteArray &text) {
 QString lockPdf(const QString &source, const QString &password) {
     const QString locked = QFileInfo(source).absolutePath() + "/locked.pdf";
     QProcess qpdf;
-    qpdf.start("qpdf", {"--encrypt", password, password, "256", "--", source, locked});
+    qpdf.start("qpdf", {"--encrypt", password, "owner", "256", "--", source, locked});
     return qpdf.waitForFinished() && qpdf.exitCode() == 0 ? locked : QString();
 }
 
@@ -1750,6 +1751,37 @@ private slots:
         QTRY_VERIFY(backend.isOpen());
         QVERIFY(backend.passwordFor().isEmpty());
         QCOMPARE(backend.sectionCount(), 2);
+    }
+
+    void ownerProtectedPdfsKeepTheirDetailsWithoutACover() {
+        QTemporaryDir state, files, books;
+        FakePicker picker;
+        const QString path = books.filePath("draft.pdf");
+        QVERIFY(QFile::rename(lockPdf(writePdf(files.path(), 3), ""), path));
+        {
+            Backend backend(state.path(), &picker);
+            backend.setFolders({books.path()});
+            QTRY_COMPARE(backend.library().size(), 1);
+            QTRY_COMPARE(backend.library().first().toMap().value("title").toString(), QString("Paper"));
+            const auto entry = backend.library().first().toMap();
+            QCOMPARE(entry.value("author").toString(), QString("Ada Writer"));
+            QCOMPARE(entry.value("length").toLongLong(), 3 * 250);
+            QVERIFY(!entry.value("started").toBool());
+            QVERIFY(entry.value("cover").toString().isEmpty());
+            backend.save();
+        }
+        QFile saved(state.filePath("library.json"));
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        const auto entry = QJsonDocument::fromJson(saved.readAll()).object().value("books").toArray().first().toObject();
+        QCOMPARE(entry.value("sections").toInt(), 3);
+        Backend again(state.path(), &picker);
+        QCOMPARE(again.library().first().toMap().value("title").toString(), QString("Paper"));
+        QVERIFY(QDir(state.filePath("covers")).entryList(QDir::Files).isEmpty());
+        // The same path can later hold an ordinary PDF with a cover.
+        QVERIFY(QFile::remove(path));
+        QVERIFY(QFile::rename(writePdf(files.path(), 2), path));
+        again.setFolders({books.path()});
+        QTRY_VERIFY(!again.library().first().toMap().value("cover").toString().isEmpty());
     }
 
     void lockedPdfsLeaveNoCoverBehind() {

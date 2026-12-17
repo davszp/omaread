@@ -495,6 +495,9 @@ private:
         double edge = -1;
         // And how busy it is there: how far its lightness strays, 0 to 0.5.
         double edgeSpread = 0;
+        // An encrypted PDF deliberately has no cover. Only check it again
+        // when the file changes.
+        QString encryptedOf = {};
     };
     struct Loaded {
         std::shared_ptr<Book> book;

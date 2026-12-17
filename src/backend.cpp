@@ -189,6 +189,7 @@ bool Backend::readState() {
                     book.value("lengthOf").toString()};
         entry.edge = book.value("edgeSpread").isDouble() ? book.value("edge").toDouble(-1) : -1;
         entry.edgeSpread = book.value("edgeSpread").toDouble();
+        entry.encryptedOf = book.value("encryptedOf").toString();
         for (const QJsonValue &mark : book.value("highlights").toArray()) {
             const QJsonObject m = mark.toObject();
             Highlight h{m.value("section").toInt(), m.value("start").toInt(), m.value("end").toInt(),
@@ -229,6 +230,7 @@ void Backend::save() {
                                  {"rightToLeft", entry.rightToLeft}, {"finishedAt", double(entry.finishedAt)},
                                  {"tone", entry.tone}, {"toneOf", entry.toneOf}, {"edge", entry.edge},
                                  {"edgeSpread", entry.edgeSpread},
+                                 {"encryptedOf", entry.encryptedOf},
                                  {"series", entry.series}, {"seriesIndex", entry.seriesIndex},
                                  {"seriesOf", entry.seriesOf},
                                  {"length", double(entry.length)}, {"lengthOf", entry.lengthOf},
@@ -994,14 +996,16 @@ void Backend::loaded(int generation, const QString &path, const Loaded &result) 
         edgeSpread = it->edgeSpread;
         m_library.erase(it);
     }
+    const QString stamp = fileStamp(m_book->path);
     m_library.prepend(Entry{m_book->path, m_book->title, m_book->author, m_book->kindName(), m_section,
                             m_book->sectionCount(), m_position, QDateTime::currentMSecsSinceEpoch(), progress(),
                             bookmarks, highlights, finished, finishedAt, rightToLeft, added, false, tone, toneOf,
                             // Its series as the book just read says, for this version of its file.
-                            m_book->series, m_book->seriesIndex, fileStamp(m_book->path),
-                            m_book->length(), fileStamp(m_book->path)});
+                            m_book->series, m_book->seriesIndex, stamp, m_book->length(), stamp});
     m_library.first().edge = edge;
     m_library.first().edgeSpread = edgeSpread;
+    if (m_book->encrypted)
+        m_library.first().encryptedOf = stamp;
     // Enough to find any recent book again without the list becoming an
     // archive; books in a watched folder stay whatever their age, and so
     // does one with highlights or bookmarks, which would go with it.
@@ -1212,9 +1216,13 @@ void Backend::fillCovers() {
     // rest: its cover may be here from before, from a library since begun
     // again, and its title still only its file's name.
     const auto it = std::find_if(m_library.begin(), m_library.end(), [&](const Entry &entry) {
-        return !entry.hidden && QFileInfo::exists(entry.path)
-               && (!QFileInfo::exists(coverFile(entry.path, entry.kind)) || (entry.opened == 0 && entry.sections == 0))
-               && m_coverTried.value(entry.path) != fileStamp(entry.path);
+        if (entry.hidden || !QFileInfo::exists(entry.path))
+            return false;
+        const QString stamp = fileStamp(entry.path);
+        if (entry.encryptedOf == stamp && !QFileInfo::exists(coverFile(entry.path)))
+            return false;
+        return m_coverTried.value(entry.path) != stamp
+               && (!QFileInfo::exists(coverFile(entry.path, entry.kind)) || (entry.opened == 0 && entry.sections == 0));
     });
     if (it == m_library.end()) {
         // A file tried while it was still changing, as one downloading is:
@@ -1233,27 +1241,38 @@ void Backend::fillCovers() {
         return;
     }
     const QString path = it->path, file = coverFile(path, it->kind), directory = m_coverDirectory;
-    const QString legacy = coverFile(path);
-    m_coverTried.insert(path, fileStamp(path));
+    const QString legacy = coverFile(path), stamp = fileStamp(path);
+    m_coverTried.insert(path, stamp);
     m_coverBusy = true;
     struct Found {
         QString title, author, kind;
         int sections = 0;
-        bool cover = false;
+        qint64 length = 0;
+        bool encrypted = false;
     };
     auto *watcher = new QFutureWatcher<Found>(this);
-    connect(watcher, &QFutureWatcher<Found>::finished, this, [this, watcher, path] {
+    connect(watcher, &QFutureWatcher<Found>::finished, this, [this, watcher, path, stamp] {
         watcher->deleteLater();
         m_coverBusy = false;
         const Found found = watcher->result();
-        for (Entry &entry : m_library)
-            if (entry.path == path && entry.opened == 0 && !found.title.isEmpty()) {
+        for (Entry &entry : m_library) {
+            if (entry.path != path || fileStamp(path) != stamp)
+                continue;
+            if (found.encrypted) {
+                entry.encryptedOf = stamp;
+                scheduleSave();
+            }
+            if (entry.opened == 0 && !found.title.isEmpty()) {
                 entry.title = found.title;
                 entry.author = found.author;
                 entry.kind = found.kind;
                 entry.sections = found.sections;
+                entry.length = found.length;
+                entry.lengthOf = stamp;
                 scheduleSave();
             }
+            break;
+        }
         libraryFilled();
         fillCovers();
     });
@@ -1261,26 +1280,27 @@ void Backend::fillCovers() {
         Found found;
         Book::Error error = Book::Error::None;
         const auto book = Book::load(path, 0, &error);
-        if (error == Book::Error::Locked || (book && book->encrypted)) {
+        if (book)
+            found = {book->title, book->author, book->kindName(), book->sectionCount(), book->length(), book->encrypted};
+        else
+            found.encrypted = error == Book::Error::Locked;
+        if (found.encrypted) {
             QFile::remove(legacy);
             return found;
         }
         if (!book)
             return found;
-        found = {book->title, book->author, book->kindName(), book->sectionCount(), false};
         if (file != legacy && QFileInfo::exists(legacy))
             QFile::rename(legacy, file);
-        if (QFileInfo::exists(file)) {
-            found.cover = true;
+        if (QFileInfo::exists(file))
             return found;
-        }
         const QImage cover = book->cover(coverHeight);
         if (!cover.isNull()) {
             QDir().mkpath(directory);
             QSaveFile out(file);
             out.setDirectWriteFallback(false);
-            found.cover = out.open(QIODevice::WriteOnly)
-                          && cover.convertToFormat(QImage::Format_RGB32).save(&out, "JPG", 85) && out.commit();
+            if (out.open(QIODevice::WriteOnly) && cover.convertToFormat(QImage::Format_RGB32).save(&out, "JPG", 85))
+                out.commit();
         }
         return found;
     }));
@@ -1399,8 +1419,10 @@ void Backend::fillLengths() {
     if (m_lengthBusy)
         return;
     const auto it = std::find_if(m_library.cbegin(), m_library.cend(), [&](const Entry &entry) {
-        return !entry.hidden && QFileInfo::exists(entry.path) && entry.lengthOf != fileStamp(entry.path)
-               && !m_lengthTried.contains(entry.path + '|' + fileStamp(entry.path));
+        if (entry.hidden || !QFileInfo::exists(entry.path))
+            return false;
+        const QString stamp = fileStamp(entry.path);
+        return entry.lengthOf != stamp && entry.encryptedOf != stamp && !m_lengthTried.contains(entry.path + '|' + stamp);
     });
     if (it == m_library.cend())
         return;
