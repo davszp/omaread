@@ -79,7 +79,10 @@ Backend::Backend(const QString &stateDirectory, FilePicker *picker, QObject *par
     // The notebook lists both, and follows either.
     connect(this, &Backend::bookmarksChanged, this, &Backend::notebookChanged);
     connect(this, &Backend::highlightsChanged, this, &Backend::notebookChanged);
-    connect(this, &Backend::bookChanged, this, &Backend::notebookChanged);
+    connect(this, &Backend::bookChanged, this, [this] {
+        m_removals.clear();
+        emit notebookChanged();
+    });
     connect(this, &Backend::bookChanged, this, &Backend::tocChanged);
     m_scanTimer.setSingleShot(true);
     m_scanTimer.setInterval(400);
@@ -1793,8 +1796,9 @@ QVariantList Backend::notebook() const {
 
 int Backend::addHighlight(int start, int end, const QString &text, const QString &color) {
     Entry *entry = openEntry();
-    if (!entry || end <= start || !highlightColors().contains(color))
+    if (!m_canSave || !entry || end <= start || !highlightColors().contains(color))
         return -1;
+    m_removals.clear();
     auto &marks = entry->highlights;
     // What it overlaps gives way, and passes on its note.
     QStringList notes;
@@ -1816,8 +1820,9 @@ int Backend::addHighlight(int start, int end, const QString &text, const QString
 int Backend::addPageHighlight(int page, double x, double y, double width, double height, const QString &color) {
     Entry *entry = openEntry();
     const QRectF area(x, y, width, height);
-    if (!entry || !m_book || !m_book->paged() || area.isEmpty() || !highlightColors().contains(color))
+    if (!m_canSave || !entry || !m_book || !m_book->paged() || area.isEmpty() || !highlightColors().contains(color))
         return -1;
+    m_removals.clear();
     auto &marks = entry->highlights;
     // What it overlaps on the page gives way, and passes on its note.
     QStringList notes;
@@ -1862,7 +1867,7 @@ int Backend::highlightAt(int position) const {
 
 void Backend::setHighlightColor(int index, const QString &color) {
     Entry *entry = openEntry();
-    if (!entry || index < 0 || index >= entry->highlights.size() || !highlightColors().contains(color))
+    if (!m_canSave || !entry || index < 0 || index >= entry->highlights.size() || !highlightColors().contains(color))
         return;
     entry->highlights[index].color = color;
     emit highlightsChanged();
@@ -1871,20 +1876,59 @@ void Backend::setHighlightColor(int index, const QString &color) {
 
 void Backend::setHighlightNote(int index, const QString &note) {
     Entry *entry = openEntry();
-    if (!entry || index < 0 || index >= entry->highlights.size())
+    if (!m_canSave || !entry || index < 0 || index >= entry->highlights.size())
         return;
+    m_removals.clear();
     entry->highlights[index].note = note.trimmed();
+    emit highlightsChanged();
+    scheduleSave();
+}
+
+void Backend::removeNote(int index) {
+    Entry *entry = openEntry();
+    if (!m_canSave || !entry || index < 0 || index >= entry->highlights.size())
+        return;
+    QString &note = entry->highlights[index].note;
+    if (note.isEmpty())
+        return;
+    m_removals.append({index, note});
+    note.clear();
     emit highlightsChanged();
     scheduleSave();
 }
 
 void Backend::removeHighlight(int index) {
     Entry *entry = openEntry();
-    if (!entry || index < 0 || index >= entry->highlights.size())
+    if (!m_canSave || !entry || index < 0 || index >= entry->highlights.size())
         return;
-    entry->highlights.removeAt(index);
+    m_removals.append({index, entry->highlights.takeAt(index)});
     emit highlightsChanged();
     scheduleSave();
+}
+
+void Backend::undoRemoval() {
+    Entry *entry = openEntry();
+    if (!m_canSave || !entry || m_removals.isEmpty())
+        return;
+    const Removal last = m_removals.takeLast();
+    if (auto *bookmark = std::get_if<Bookmark>(&last.removed)) {
+        entry->bookmarks.insert(last.index, *bookmark);
+        emit bookmarksChanged();
+    } else {
+        if (auto *highlight = std::get_if<Highlight>(&last.removed))
+            entry->highlights.insert(last.index, *highlight);
+        else
+            entry->highlights[last.index].note = std::get<QString>(last.removed);
+        emit highlightsChanged();
+    }
+    scheduleSave();
+}
+
+void Backend::clearRemovals() {
+    if (m_removals.isEmpty())
+        return;
+    m_removals.clear();
+    emit notebookChanged();
 }
 
 void Backend::goToHighlight(int index) {
@@ -2035,8 +2079,9 @@ QString Backend::stateFile() {
 
 bool Backend::toggleBookmark(double from, double to, const QString &text) {
     Entry *entry = openEntry();
-    if (!entry)
+    if (!m_canSave || !entry)
         return false;
+    m_removals.clear();
     auto &marks = entry->bookmarks;
     const auto here = [&](const Entry::Bookmark &mark) {
         return mark.section == m_section && mark.position >= from - 0.0001 && mark.position < to;
@@ -2070,9 +2115,9 @@ void Backend::goToBookmark(int index) {
 
 void Backend::removeBookmark(int index) {
     Entry *entry = openEntry();
-    if (!entry || index < 0 || index >= entry->bookmarks.size())
+    if (!m_canSave || !entry || index < 0 || index >= entry->bookmarks.size())
         return;
-    entry->bookmarks.removeAt(index);
+    m_removals.append({index, entry->bookmarks.takeAt(index)});
     emit bookmarksChanged();
     scheduleSave();
 }

@@ -24,7 +24,7 @@ Like a printed book's running head, the footer names the part and chapter, "Part
 
 ## Finding your way
 
-`T`, or a click on the chapter's name in the footer, opens the contents over the page, set like a printed book's contents page in the book's own type, with leaders to each chapter's page and, for a chapter named only by its number, the words it begins with. It opens on the chapter being read, with the parts you aren't in folded to one line each; `Enter` goes to the chapter chosen, or opens out a folded part, and `→` and `←` open and fold them. `Ctrl+N` opens the notebook in a dialog of the same kind: your bookmarks, highlights and notes together in reading order, filtered by kind with `Tab`; `Enter` goes to the one chosen, and `Delete` removes it. `G` skims the whole book a page or a chapter at a time, showing each page's first lines, and goes to a page by its number. `/` searches the book for words that begin with what you type, listing each match in the words around it; `Esc` puts the list away and keeps the matches, for `N` and `Shift+N` to go through, until `Esc` again. After any jump, through the contents, a link, a bookmark or a search, `Backspace` goes back to where you were. `Tab` steps through the links and note numbers on the page, for the keyboard.
+`T`, or a click on the chapter's name in the footer, opens the contents over the page, set like a printed book's contents page in the book's own type, with leaders to each chapter's page and, for a chapter named only by its number, the words it begins with. It opens on the chapter being read, with the parts you aren't in folded to one line each; `Enter` goes to the chapter chosen, or opens out a folded part, and `→` and `←` open and fold them. `Ctrl+N` opens the notebook in a dialog of the same kind: your bookmarks, highlights and notes together in reading order, filtered by kind with `Tab`; `Enter` goes to the one chosen, and `Delete` removes it. In Notes, `Delete` keeps the highlighted passage. In All or Highlights, deleting a highlight removes its note too. Use `Ctrl+Z` to undo removals while the notebook is open. `G` skims the whole book a page or a chapter at a time, showing each page's first lines, and goes to a page by its number. `/` searches the book for words that begin with what you type, listing each match in the words around it; `Esc` puts the list away and keeps the matches, for `N` and `Shift+N` to go through, until `Esc` again. After any jump, through the contents, a link, a bookmark or a search, `Backspace` goes back to where you were. `Tab` steps through the links and note numbers on the page, for the keyboard.
 
 ## Highlights and notes
 
@@ -38,7 +38,7 @@ The library stands every book you've opened on a shelf, by its spine, the one yo
 
 The library lives in `~/.local/state/omaread/library.json`, and covers are kept small in `~/.cache/omaread/covers`. Omaread skips covers for encrypted PDFs. Highlights and notes you choose to keep, including quoted text, are saved in the library.
 
-If Omaread can't read the library file, it warns you and leaves the file alone. Restore read access and reopen Omaread before making new notes.
+If Omaread can't read the library file, it warns you and leaves the file alone. The read-only banner stays visible. You can still draft a note and press `Ctrl+Enter` to copy it. Paste it somewhere safe before closing the editor. Restore read access and reopen Omaread to save changes again.
 
 ## Comics and PDFs
 

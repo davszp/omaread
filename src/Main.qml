@@ -35,6 +35,10 @@ ApplicationWindow {
         }
         return fg
     }
+    // The selected row has its own background. Some palettes use a
+    // selection color almost as light as their text.
+    readonly property color selectionInk: contrast(theme.foreground, theme.colors.selection) >= 4.5
+        ? theme.foreground : luminance(theme.colors.selection) > 0.179 ? "black" : "white"
     function luminance(c) {
         const f = v => v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
         return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
@@ -48,6 +52,15 @@ ApplicationWindow {
     // apps set them; the book itself keeps its own typeface.
     readonly property string mono: "monospace"
     readonly property int figureSize: Math.round(uiSize * 0.9)
+    header: Label {
+        objectName: "readOnlyBanner"
+        visible: !backend.canSave
+        text: qsTr("Read-only library · Changes won’t be saved")
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
+        padding: 5
+        background: Rectangle { color: win.panel }
+    }
     // What a dialog dims the window with: darker, never Material's own wash,
     // which a popup outside the window's Material theme paints pale gray.
     readonly property Component dimmer: Component {
@@ -939,6 +952,10 @@ ApplicationWindow {
                                            && b.position < range.to)
     }
     function toggleBookmark() {
+        if (!backend.canSave) {
+            say(qsTr("Read-only library"))
+            return
+        }
         const range = bookmarkRange()
         let text = qsTr("Page %1").arg(number(backend.section + 1))
         if (!backend.paged) {
@@ -1288,6 +1305,10 @@ ApplicationWindow {
         sequence: "H"
         enabled: win.reading
         onActivated: {
+            if (!backend.canSave) {
+                win.say(qsTr("Read-only library"))
+                return
+            }
             if (backend.paged) {
                 // The page with an area dragged across it, if any.
                 for (let i = 0; i < sheets.count; ++i) {
@@ -1357,6 +1378,7 @@ ApplicationWindow {
         }
     }
     Shortcut { sequences: [StandardKey.Undo]; enabled: win.shelfKeys && win.undo !== null; onActivated: win.undoLast() }
+    Shortcut { sequences: [StandardKey.Undo]; enabled: win.reading && backend.canUndoRemoval; onActivated: { backend.undoRemoval(); win.say(qsTr("Restored")) } }
     Shortcut { sequence: "S"; enabled: win.shelfKeys; onActivated: win.nextSort() }
     Shortcut { sequence: "V"; enabled: win.shelfKeys; onActivated: win.nextView() }
     Shortcut { sequence: "L"; enabled: win.shelfKeys && win.shelfView === bookshelf; onActivated: win.nextSpine() }
@@ -1633,6 +1655,14 @@ ApplicationWindow {
                                     return { rect: rowCover.place(target), angle: 0, spine: null, spineRatio: 0 }
                                 }
 
+                                Rectangle {
+                                    anchors.left: parent.left
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 3
+                                    height: parent.height - 16
+                                    color: win.selectionInk
+                                    visible: row.ListView.isCurrentItem
+                                }
                                 RowLayout {
                                     anchors.fill: parent
                                     anchors.leftMargin: 12
@@ -1654,11 +1684,12 @@ ApplicationWindow {
                                         Label {
                                             Layout.fillWidth: true
                                             horizontalAlignment: Text.AlignLeft
+                                            color: row.ListView.isCurrentItem ? win.selectionInk : theme.foreground
                                             text: row.modelData.title
                                             font.pixelSize: Math.round(win.uiSize * 8 / 7)
                                             font.bold: true
                                             elide: Text.ElideRight
-                                            opacity: row.modelData.exists ? 1 : 0.5
+                                            opacity: row.ListView.isCurrentItem || row.modelData.exists ? 1 : 0.5
                                         }
                                         Label {
                                             Layout.fillWidth: true
@@ -1667,7 +1698,8 @@ ApplicationWindow {
                                                   : [row.modelData.author || "",
                                                      win.sharesTitle(row.modelData) ? row.modelData.fileName : ""]
                                                     .filter(t => t !== "").join(" · ") || " "
-                                            color: win.muted
+                                            objectName: "shelfAuthor"
+                                            color: row.ListView.isCurrentItem ? win.selectionInk : win.muted
                                             elide: Text.ElideRight
                                         }
                                     }
@@ -1676,7 +1708,8 @@ ApplicationWindow {
                                         text: row.modelData.finished ? qsTr("Finished") : !row.modelData.started ? qsTr("New")
                                               : (row.modelData.progress || 0) < 0.01 ? qsTr("Started")
                                               : win.percent(row.modelData.progress)
-                                        color: win.muted
+                                        objectName: "shelfProgress"
+                                        color: row.ListView.isCurrentItem ? win.selectionInk : win.muted
                                     }
                                 }
                                 MouseArea {
@@ -1959,50 +1992,59 @@ ApplicationWindow {
                         }
                     }
 
-                    RowLayout {
+                    GridLayout {
                         id: shelfFindRow
                         anchors.fill: parent
                         anchors.leftMargin: 16
                         anchors.rightMargin: 16
-                        spacing: 16
+                        columnSpacing: 16
+                        rowSpacing: 4
+                        // Measure the translated controls, including the active type
+                        // and count. Keep the result count beside the query.
+                        readonly property real controlsWidth: filters.implicitWidth + columnSpacing + sortButton.implicitWidth
+                        columns: width < controlsWidth ? 1
+                            : width < controlsWidth + columnSpacing + queryRow.implicitWidth ? 2 : 3
 
-                        FindField {
-                            id: shelfSearch
-                            objectName: "shelfSearch"
-                            // Less of it on a narrow window, so the filters and order still fit.
-                            Layout.preferredWidth: win.width < 760 ? 140 : 300
-                            Layout.minimumWidth: 140
-                            placeholder: qsTr("Search titles and authors")
-                            Keys.onEscapePressed: win.closeShelfFind()
-                            // Tab and Shift+Tab step through the filters here as on the shelf.
-                            // Some keyboards send Shift+Tab as Tab with Shift held.
-                            Keys.onTabPressed: event => win.nextFilter(event.modifiers & Qt.ShiftModifier ? -1 : 1)
-                            Keys.onBacktabPressed: win.nextFilter(-1)
-                            Keys.onDownPressed: library.forceActiveFocus()
-                            Keys.onReturnPressed: { library.forceActiveFocus(); win.openShelf() }
-                            Keys.onEnterPressed: { library.forceActiveFocus(); win.openShelf() }
-                        }
-                        Label {
-                            id: shelfFindStatus
-                            objectName: "shelfFindStatus"
-                            Layout.maximumWidth: implicitWidth
+                        RowLayout {
+                            id: queryRow
+                            Layout.columnSpan: shelfFindRow.columns === 2 ? 2 : 1
                             Layout.fillWidth: true
-                            color: win.muted
-                            font.family: win.mono
-                            font.pixelSize: win.figureSize
-                            elide: Text.ElideRight
-                            text: shelfSearch.text.trim() === "" ? ""
-                                : win.shelf.length === 0 ? qsTr("No matches")
-                                : qsTr("%Ln books", "", win.shelf.length)
+                            spacing: 12
+                            FindField {
+                                id: shelfSearch
+                                objectName: "shelfSearch"
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 140
+                                Layout.preferredWidth: 220
+                                placeholder: qsTr("Search titles and authors")
+                                Keys.onEscapePressed: win.closeShelfFind()
+                                // Tab and Shift+Tab step through the filters here as on the shelf.
+                                // Some keyboards send Shift+Tab as Tab with Shift held.
+                                Keys.onTabPressed: event => win.nextFilter(event.modifiers & Qt.ShiftModifier ? -1 : 1)
+                                Keys.onBacktabPressed: win.nextFilter(-1)
+                                Keys.onDownPressed: library.forceActiveFocus()
+                                Keys.onReturnPressed: { library.forceActiveFocus(); win.openShelf() }
+                                Keys.onEnterPressed: { library.forceActiveFocus(); win.openShelf() }
+                            }
+                            Label {
+                                id: shelfFindStatus
+                                objectName: "shelfFindStatus"
+                                visible: text !== ""
+                                Layout.minimumWidth: implicitWidth
+                                color: win.muted
+                                font.family: win.mono
+                                font.pixelSize: win.figureSize
+                                text: shelfSearch.text.trim() === "" ? ""
+                                    : win.shelf.length === 0 ? qsTr("No matches")
+                                    : qsTr("%Ln books", "", win.shelf.length)
+                            }
                         }
                         // The filters, as words: the one chosen in full ink, underlined,
                         // with how many books it holds; the others quiet.
-                        Label {
-                            visible: shelfFindStatus.text !== ""
-                            text: "·"
-                            color: win.muted
-                        }
                         Row {
+                            id: filters
+                            objectName: "shelfFilters"
+                            Layout.alignment: Qt.AlignLeft
                             spacing: Math.round(win.uiSize * 1.4)
                             Repeater {
                                 model: ["all", "reading", "unread", "finished"].map(key => ({ key: key, label: win.filterName(key) }))
@@ -2044,18 +2086,18 @@ ApplicationWindow {
                                 }
                             }
                         }
-                        Item { Layout.fillWidth: true }
                         // The order, as a menu that shows every choice, and the types
                         // shown; S and T still step through them, as ? says.
                         Rectangle {
                             id: sortButton
                             objectName: "shelfOrder"
+                            Layout.alignment: Qt.AlignRight
                             implicitWidth: sortRow.implicitWidth + 20
                             implicitHeight: Math.round(win.uiSize * 2.1)
                             radius: Math.min(4, theme.radius)
                             color: "transparent"
                             Accessible.role: Accessible.ButtonMenu
-                            Accessible.name: qsTr("Sort by: %1").arg(win.sortName(backend.librarySort))
+                            Accessible.name: qsTr("Sort by: %1").arg(sortLabel.text)
                             Accessible.onPressAction: sortMenu.open()
                             Row {
                                 id: sortRow
@@ -3120,7 +3162,7 @@ ApplicationWindow {
             // mouse just chose, in the color used last.
             Shortcut {
                 sequence: "H"
-                enabled: selectionBar.opened && !selectionBar.editing
+                enabled: backend.canSave && selectionBar.opened && !selectionBar.editing
                 onActivated: {
                     win.highlightSelection(win.lastHighlightColor)
                     selectionBar.close()
@@ -3128,7 +3170,7 @@ ApplicationWindow {
                 }
             }
             Repeater {
-                model: ["yellow", "green", "blue", "pink"]
+                model: backend.canSave ? ["yellow", "green", "blue", "pink"] : []
                 delegate: Rectangle {
                     id: swatch
                     required property string modelData
@@ -3151,14 +3193,18 @@ ApplicationWindow {
                     }
                 }
             }
-            Rectangle { implicitWidth: 1; implicitHeight: 24; color: win.edge }
+            Rectangle { visible: backend.canSave; implicitWidth: 1; implicitHeight: 24; color: win.edge }
             Button {
                 objectName: "noteButton"
                 text: qsTr("Note")
                 flat: true
                 Material.roundedScale: theme.radius
                 onClicked: {
-                    const index = selectionBar.highlight >= 0 ? selectionBar.highlight : win.highlightSelection(win.lastHighlightColor)
+                    // Capture the passage before closing the bar clears the selection.
+                    if (!backend.canSave)
+                        noteEditor.passage = win.selectedText()
+                    const index = selectionBar.editing || !backend.canSave ? selectionBar.highlight
+                                                                         : win.highlightSelection(win.lastHighlightColor)
                     selectionBar.close()
                     noteEditor.edit(index)
                 }
@@ -3180,11 +3226,15 @@ ApplicationWindow {
                 onClicked: win.lookUpSelection()
             }
             Button {
-                visible: selectionBar.editing
+                visible: backend.canSave && selectionBar.editing
                 text: qsTr("Remove")
                 flat: true
                 Material.roundedScale: theme.radius
-                onClicked: { backend.removeHighlight(selectionBar.highlight); selectionBar.close() }
+                onClicked: {
+                    backend.removeHighlight(selectionBar.highlight)
+                    selectionBar.close()
+                    win.say(qsTr("Highlight removed · Ctrl+Z to undo"))
+                }
             }
         }
     }

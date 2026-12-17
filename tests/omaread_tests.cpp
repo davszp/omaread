@@ -518,6 +518,19 @@ public:
     void openDocument() override { ++asked; }
 };
 
+QQuickWindow *readerWindow(QQmlApplicationEngine &engine, Translator &translator, Theme &theme, Backend &backend) {
+    engine.rootContext()->setContextProperty("translator", &translator);
+    engine.rootContext()->setContextProperty("theme", &theme);
+    engine.rootContext()->setContextProperty("backend", &backend);
+    engine.addImageProvider("omaread", backend.createPageProvider());
+    engine.load(QUrl("qrc:/Main.qml"));
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+    if (!window || !QTest::qWaitForWindowExposed(window))
+        return nullptr;
+    window->requestActivate();
+    return QTest::qWaitForWindowActive(window) ? window : nullptr;
+}
+
 } // namespace
 
 class OmareadTests : public QObject {
@@ -3024,6 +3037,7 @@ private slots:
         QVERIFY(!file.open(QIODevice::ReadOnly));
         {
             Backend backend(state.path(), &picker);
+            QVERIFY(!backend.canSave());
             QVERIFY(backend.error().contains("Saving is disabled"));
             backend.openFile(writeText(files.filePath("one.txt"), "Read me."));
             QTRY_VERIFY(backend.isOpen());
@@ -3034,13 +3048,134 @@ private slots:
             QVERIFY(backend.error().isEmpty());
             backend.openFile(files.filePath("missing.txt"));
             QTRY_VERIFY(backend.error().contains("missing.txt"));
-            backend.toggleBookmark(0, 1, "One");
+            QVERIFY(!backend.toggleBookmark(0, 1, "One"));
+            QCOMPARE(backend.addHighlight(0, 4, "Read", "yellow"), -1);
+            QVERIFY(backend.notebook().isEmpty());
             backend.save();
             QVERIFY(backend.error().contains("missing.txt"));
         }
         QVERIFY(file.setPermissions(QFile::ReadOwner | QFile::WriteOwner));
         QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(), original);
+    }
+
+    void windowCopiesNotesWhenReadOnly() {
+        QTemporaryDir state, files;
+        QFile library(writeText(state.filePath("library.json"), "{}"));
+        QVERIFY(library.setPermissions(QFile::WriteOwner));
+        Translator translator(state.filePath("language"));
+        Theme theme(state.path());
+        FakePicker picker;
+        Backend backend(state.path(), &picker);
+        QQmlApplicationEngine engine;
+        auto *window = readerWindow(engine, translator, theme, backend);
+        QVERIFY(window);
+        window->resize(560, 420);
+        backend.openFile(writeText(files.filePath("one.txt"), "Read this passage."));
+        QTRY_VERIFY(backend.isOpen() && window->property("settled").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(backend.error().isEmpty());
+        auto *banner = window->findChild<QQuickItem *>("readOnlyBanner");
+        QVERIFY(banner && banner->isVisible());
+        QTest::keyClick(window, Qt::Key_B);
+        auto *prose = item(window->contentItem(), "prose");
+        QVERIFY(prose);
+        QVERIFY(QMetaObject::invokeMethod(prose, "select", Q_ARG(int, 0), Q_ARG(int, 4)));
+        QTest::keyClick(window, Qt::Key_H);
+        QVERIFY(backend.notebook().isEmpty());
+        QVERIFY(QMetaObject::invokeMethod(window, "showSelectionBar", Q_ARG(QVariant, -1)));
+        auto *button = item(window->contentItem(), "noteButton");
+        QVERIFY(button);
+        QTRY_VERIFY(button->isVisible() && button->width() > 0);
+        QTest::mouseClick(window, Qt::LeftButton, {}, button->mapToScene(button->boundingRect().center()).toPoint());
+        auto *editor = window->findChild<QObject *>("noteEditor");
+        QTRY_VERIFY(editor->property("opened").toBool());
+        QCOMPARE(editor->property("passage").toString(), QString("Read"));
+        auto *input = item(window->contentItem(), "noteInput");
+        auto *submit = item(window->contentItem(), "noteSubmit");
+        QVERIFY(input && submit);
+        QCOMPARE(submit->property("text").toString(), QString("Copy note"));
+        QGuiApplication::clipboard()->setText("Before");
+        input->setProperty("text", "Draft");
+        QTest::keyClick(window, Qt::Key_K, Qt::AltModifier);
+        QVERIFY(editor->property("opened").toBool());
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("Before"));
+        QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("Draft"));
+        QVERIFY(editor->property("opened").toBool());
+        input->setProperty("text", "Updated");
+        QTest::mouseClick(window, Qt::LeftButton, {}, submit->mapToScene(submit->boundingRect().center()).toPoint());
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("Updated"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(backend.notebook().isEmpty());
+        backend.save();
+        QVERIFY(library.setPermissions(QFile::ReadOwner | QFile::WriteOwner));
+        QVERIFY(library.open(QIODevice::ReadOnly));
+        QCOMPARE(library.readAll(), QByteArray("{}"));
+    }
+
+    void windowUndoesNotebookRemovals() {
+        QTemporaryDir state, files;
+        Translator translator(state.filePath("language"));
+        Theme theme(state.path());
+        FakePicker picker;
+        Backend backend(state.path(), &picker);
+        QQmlApplicationEngine engine;
+        auto *window = readerWindow(engine, translator, theme, backend);
+        QVERIFY(window);
+        const QString path = writeText(files.filePath("one.txt"), "This passage stays.");
+        backend.openFile(path);
+        QTRY_VERIFY(backend.isOpen() && window->property("settled").toBool());
+        QVERIFY(backend.toggleBookmark(0, 1, "This"));
+        QCOMPARE(backend.addHighlight(5, 12, "passage", "blue"), 0);
+        backend.setHighlightNote(0, "Keep these words");
+        const auto original = backend.highlights();
+        const auto bookmarks = backend.bookmarks();
+        auto *notebook = window->findChild<QObject *>("notebook");
+        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier);
+        QTRY_VERIFY(notebook->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QCOMPARE(notebook->property("removeLabel").toString(), QString("Remove note"));
+        QTest::keyClick(window, Qt::Key_Delete);
+        QCOMPARE(backend.highlights().size(), 1);
+        QVERIFY(backend.highlights().first().toMap().value("note").toString().isEmpty());
+        QVERIFY(notebook->property("marks").toList().isEmpty());
+        backend.save();
+        // Even an empty Notes tab must still take Ctrl+Z.
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(backend.highlights(), original);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QCOMPARE(notebook->property("removeLabel").toString(), QString("Remove bookmark"));
+        QTest::keyClick(window, Qt::Key_Delete);
+        QVERIFY(backend.bookmarks().isEmpty());
+        QTest::keyClick(window, Qt::Key_Tab);
+        QCOMPARE(notebook->property("removeLabel").toString(), QString("Delete highlight and note"));
+        QTest::keyClick(window, Qt::Key_Delete);
+        QVERIFY(backend.notebook().isEmpty());
+        backend.save();
+        auto *undo = item(window->contentItem(), "undoRemoval");
+        QVERIFY(undo);
+        QTRY_VERIFY(undo->isVisible() && undo->width() > 0);
+        QTest::mouseClick(window, Qt::LeftButton, {}, undo->mapToScene(undo->boundingRect().center()).toPoint());
+        QCOMPARE(backend.highlights(), original);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(backend.bookmarks(), bookmarks);
+        QVERIFY(!backend.canUndoRemoval());
+        QTest::keyClick(window, Qt::Key_Escape);
+        backend.save();
+        Backend again(state.path(), &picker);
+        again.openFile(path);
+        QTRY_VERIFY(again.isOpen());
+        QCOMPARE(again.highlights(), original);
+        QCOMPARE(again.bookmarks(), bookmarks);
+        backend.removeHighlight(0);
+        QVERIFY(backend.canUndoRemoval());
+        backend.openFile(writeText(files.filePath("two.txt"), "Another book."));
+        QTRY_VERIFY(backend.isOpen() && backend.path() != path);
+        QVERIFY(!backend.canUndoRemoval());
+        backend.undoRemoval();
+        QVERIFY(backend.notebook().isEmpty());
     }
 
     void savingSaysWhenTheLibraryCantBeKept() {
@@ -3915,11 +4050,26 @@ private slots:
         auto *bar = item(window->contentItem(), "shelfFindBar");
         QTRY_VERIFY(bar->isVisible());
         backend.setLibraryHidden({"documents"});
-        for (int width : {1300, 1000, 900, 700}) {
+        auto *status = item(bar, "shelfFindStatus");
+        auto *filters = item(bar, "shelfFilters");
+        QVERIFY(status && filters && order);
+        QTest::keyClick(window, Qt::Key_E);
+        QTRY_COMPARE(status->property("text").toString(), QString("1 book"));
+        const auto rect = [bar](QQuickItem *child) { return child->mapRectToItem(bar, child->boundingRect()); };
+        for (int width : {1300, 1000, 900, 760, 700, 560}) {
             window->setWidth(width);
             QTRY_COMPARE(int(bar->width()), width);
-            QVERIFY2(order->mapToItem(bar, QPointF(order->width(), 0)).x() <= bar->width(), qPrintable(QString::number(width)));
+            for (auto *part : {status, filters, order}) {
+                QTRY_VERIFY(part->isVisible() && part->width() >= part->implicitWidth() - 1);
+                QTRY_VERIFY(bar->boundingRect().contains(rect(part)));
+            }
+            QTRY_VERIFY(!rect(status).intersects(rect(filters)) && !rect(filters).intersects(rect(order)));
+            if (width == 560)
+                QTRY_VERIFY(rect(status).bottom() <= rect(filters).top());
         }
+        QTest::keyClick(window, Qt::Key_X);
+        QTRY_COMPARE(status->property("text").toString(), QString("No matches"));
+        QTRY_VERIFY(status->width() >= status->implicitWidth() - 1);
         window->setWidth(1300);
         backend.setLibraryHidden({});
         QTest::keyClick(window, Qt::Key_Escape);
@@ -4423,6 +4573,8 @@ private slots:
         QTemporaryDir dir, books;
         Translator translator(dir.path() + "/language");
         QCoreApplication::installTranslator(&translator);
+        QVERIFY(QDir(dir.path()).mkpath("theme"));
+        QVERIFY(write(dir.filePath("theme/colors.toml"), "background = '#282828'\nforeground = '#d4be98'\nselection = '#504945'\n"));
         Theme theme(dir.path());
         FakePicker picker;
         Backend backend(dir.path() + "/state", &picker);
@@ -4467,6 +4619,13 @@ private slots:
             QTest::mouseClick(window, Qt::RightButton, {}, second->mapToScene(QPointF(second->width() / 2, second->height() / 2)).toPoint());
             QTRY_VERIFY2(menu->property("visible").toBool(), name);
             QCOMPARE(view->property("currentIndex").toInt(), 1);
+            if (QString(name) == "list") {
+                for (const auto &label : {"shelfAuthor", "shelfProgress"}) {
+                    auto *text = item(second, label);
+                    QVERIFY(text);
+                    QCOMPARE(text->property("color").value<QColor>(), theme.foreground());
+                }
+            }
             QVERIFY2(menu->property("forBook").toBool(), name);
             QVERIFY(!backend.isOpen());
             QMetaObject::invokeMethod(menu, "close");

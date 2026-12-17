@@ -37,7 +37,8 @@ Popup {
             { keys: "B", action: qsTr("Bookmark the page, or remove its bookmark") },
             { keys: "H", action: qsTr("Highlight the words chosen; click one for a note or a color") },
             { keys: "Ctrl+C", action: qsTr("Copy the selected words") },
-            { keys: "Delete", action: qsTr("In the notebook: remove a bookmark or highlight") },
+            { keys: "Delete", action: qsTr("Remove the selected mark, or just the note in Notes") },
+            { keys: "Ctrl+Z", action: qsTr("Undo a removal in the notebook") },
             { keys: "C", action: qsTr("In the notebook: copy it all as Markdown") } ] },
         { title: qsTr("Comics and PDFs"), keys: [
             { keys: "D  W  I", action: qsTr("Two pages, fit to the width, tint like the theme") },

@@ -24,6 +24,11 @@ Popup {
         filter === "all" || (filter === "bookmarks" ? m.kind === "bookmark"
                             : filter === "notes" ? m.kind === "highlight" && m.note !== ""
                             : m.kind === "highlight"))
+    readonly property var currentMark: marks[noteList.currentIndex]
+    readonly property string removeLabel: !currentMark ? ""
+        : currentMark.kind === "bookmark" ? qsTr("Remove bookmark")
+        : filter === "notes" ? qsTr("Remove note")
+        : currentMark.note ? qsTr("Delete highlight and note") : qsTr("Remove highlight")
     function toggle() { visible ? close() : open() }
     anchors.centerIn: Overlay.overlay
     // Wider than the contents, for the words of a highlight and its
@@ -46,7 +51,10 @@ Popup {
         noteList.forceActiveFocus()
     }
     onFilterChanged: noteList.currentIndex = 0
-    onClosed: win.giveKeysBack()
+    onClosed: {
+        backend.clearRemovals()
+        win.giveKeysBack()
+    }
 
     // A row: a bookmark or a highlight, gone to as the dialog closes.
     function choose(row) {
@@ -62,14 +70,23 @@ Popup {
         }
         win.hintBack()
     }
-    function remove(row) {
-        const mark = marks[row]
+    function removeCurrent() {
+        const mark = currentMark
         if (!mark)
             return
+        const row = noteList.currentIndex
         if (mark.kind === "bookmark")
             backend.removeBookmark(mark.index)
+        else if (filter === "notes")
+            backend.removeNote(mark.index)
         else
             backend.removeHighlight(mark.index)
+        noteList.currentIndex = Math.min(row, marks.length - 1)
+        noteList.forceActiveFocus()
+    }
+    function undo() {
+        backend.undoRemoval()
+        noteList.forceActiveFocus()
     }
 
     ColumnLayout {
@@ -77,6 +94,7 @@ Popup {
         spacing: 12
         Keys.onEscapePressed: notebook.close()
         Shortcut { sequence: "Ctrl+N"; enabled: notebook.opened; onActivated: notebook.close() }
+        Shortcut { sequences: [StandardKey.Undo]; enabled: notebook.opened && backend.canUndoRemoval; onActivated: notebook.undo() }
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
 
@@ -108,6 +126,14 @@ Popup {
                         font.pixelSize: Math.round(win.uiSize * 6 / 7)
                         font.weight: markChip.chosen ? Font.DemiBold : Font.Normal
                         color: markChip.chosen ? theme.accent : chipPointer.hovered ? theme.foreground : win.muted
+                    }
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.bottom: parent.bottom
+                        width: markChipLabel.implicitWidth
+                        height: 2
+                        color: theme.accent
+                        visible: markChip.chosen
                     }
                     HoverHandler { id: chipPointer }
                     MouseArea {
@@ -142,7 +168,7 @@ Popup {
             ScrollBar.vertical: ScrollBar {}
             Keys.onReturnPressed: if (currentIndex >= 0) notebook.choose(currentIndex)
             Keys.onEnterPressed: if (currentIndex >= 0) notebook.choose(currentIndex)
-            Keys.onDeletePressed: if (currentIndex >= 0) notebook.remove(currentIndex)
+            Keys.onDeletePressed: event => { if (!event.isAutoRepeat) notebook.removeCurrent() }
             Keys.onTabPressed: notebook.nextFilter()
             Keys.onPressed: event => {
                 if (win.moveList(noteList, event)) {
@@ -257,6 +283,27 @@ Popup {
         Item {
             Layout.fillHeight: true
             visible: !noteList.visible
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            visible: noteList.count > 0 || backend.canUndoRemoval
+            Button {
+                objectName: "removeMark"
+                visible: !!notebook.currentMark
+                flat: true
+                focusPolicy: Qt.NoFocus
+                text: notebook.removeLabel + "  (Del)"
+                onClicked: notebook.removeCurrent()
+            }
+            Item { Layout.fillWidth: true }
+            Button {
+                objectName: "undoRemoval"
+                visible: backend.canUndoRemoval
+                flat: true
+                focusPolicy: Qt.NoFocus
+                text: qsTr("Undo") + "  (Ctrl+Z)"
+                onClicked: notebook.undo()
+            }
         }
     }
 }

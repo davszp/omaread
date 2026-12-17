@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <memory>
+#include <variant>
 
 #include "book.h"
 #include "layout.h"
@@ -30,6 +31,8 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList library READ library NOTIFY libraryChanged)
     Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
+    // Decided once at startup, independent of the dismissible warning.
+    Q_PROPERTY(bool canSave READ canSave CONSTANT)
     // The file name of a PDF that needs a password, while the window asks for one.
     Q_PROPERTY(QString passwordFor READ passwordFor NOTIFY passwordChanged)
     Q_PROPERTY(bool passwordWrong READ passwordWrong NOTIFY passwordChanged)
@@ -123,6 +126,7 @@ class Backend : public QObject {
     // The bookmarks and highlights together, in reading order, each with its
     // kind ("bookmark" or "highlight") and its index in its own list.
     Q_PROPERTY(QVariantList notebook READ notebook NOTIFY notebookChanged)
+    Q_PROPERTY(bool canUndoRemoval READ canUndoRemoval NOTIFY notebookChanged)
     // Time spent reading, today and these last seven days, in minutes, and
     // the books finished this year: {today, week, finishedThisYear}.
     Q_PROPERTY(QVariantMap readingStats READ readingStats NOTIFY statsChanged)
@@ -171,6 +175,7 @@ public:
     QVariantList library() const;
     bool loading() const { return m_loading; }
     QString error() const;
+    bool canSave() const { return m_canSave; }
     QString passwordFor() const;
     bool passwordWrong() const { return m_passwordWrong; }
 
@@ -249,6 +254,7 @@ public:
     void setRightToLeft(bool rightToLeft);
     QVariantList highlights() const;
     QVariantList notebook() const;
+    bool canUndoRemoval() const { return !m_removals.isEmpty(); }
     bool canGoBack() const { return !m_back.isEmpty(); }
     bool canGoForward() const { return !m_forward.isEmpty(); }
     int minutesLeftInChapter() const;
@@ -347,7 +353,10 @@ public:
     Q_INVOKABLE QString pageText(int page, double x, double y, double width, double height) const;
     Q_INVOKABLE void setHighlightColor(int index, const QString &color);
     Q_INVOKABLE void setHighlightNote(int index, const QString &note);
+    Q_INVOKABLE void removeNote(int index);
     Q_INVOKABLE void removeHighlight(int index);
+    Q_INVOKABLE void undoRemoval();
+    Q_INVOKABLE void clearRemovals();
     Q_INVOKABLE void goToHighlight(int index);
     // Draws this section's highlights in a chapter's text, colors by name.
     // Also gives the links and note numbers the link color, Qt's own being a
@@ -532,6 +541,13 @@ private:
     bool m_canSave = true;
     FilePicker *m_picker = nullptr;
     QList<Entry> m_library;
+    // In the modal notebook only removals can change the lists. Undo in
+    // reverse order so every index is back where it was when we need it.
+    struct Removal {
+        int index;
+        std::variant<Bookmark, Highlight, QString> removed;
+    };
+    QList<Removal> m_removals;
     // The book last forgotten and where it stood, for it to be put back.
     std::optional<Entry> m_forgotten;
     qsizetype m_forgottenAt = 0;
