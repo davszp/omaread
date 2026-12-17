@@ -2922,12 +2922,18 @@ private slots:
         {
             Backend backend(state.path(), &picker);
             QVERIFY(backend.error().contains("Saving is disabled"));
-            backend.dismissError();
             backend.openFile(writeText(files.filePath("one.txt"), "Read me."));
             QTRY_VERIFY(backend.isOpen());
-            backend.save();
             QVERIFY(backend.error().contains("Saving is disabled"));
+            backend.dismissError();
+            backend.setPosition(0.5);
+            backend.save();
+            QVERIFY(backend.error().isEmpty());
+            backend.openFile(files.filePath("missing.txt"));
+            QTRY_VERIFY(backend.error().contains("missing.txt"));
             backend.toggleBookmark(0, 1, "One");
+            backend.save();
+            QVERIFY(backend.error().contains("missing.txt"));
         }
         QVERIFY(file.setPermissions(QFile::ReadOwner | QFile::WriteOwner));
         QVERIFY(file.open(QIODevice::ReadOnly));

@@ -215,10 +215,8 @@ bool Backend::readState() {
 
 void Backend::save() {
     m_saveTimer.stop();
-    if (!m_canSave) {
-        setProblem(Problem::LibraryUnreadable, m_stateFile);
+    if (!m_canSave)
         return;
-    }
     QJsonArray books;
     for (const Entry &entry : std::as_const(m_library))
         books.append(QJsonObject{{"path", entry.path},         {"title", entry.title},
@@ -284,7 +282,7 @@ void Backend::save() {
 // Saved a moment after the first change, not the last: a library being
 // read in, a change every moment for minutes, is still saved as it goes.
 void Backend::scheduleSave() {
-    if (!m_saveTimer.isActive())
+    if (m_canSave && !m_saveTimer.isActive())
         m_saveTimer.start();
 }
 
@@ -942,7 +940,8 @@ void Backend::loaded(int generation, const QString &path, const Loaded &result) 
             // Asked for in the window; never kept, so a locked file asks each time.
             m_passwordPath = path;
             m_passwordWrong = result.error == Book::Error::WrongPassword;
-            setProblem(Problem::None);
+            if (m_problem != Problem::LibraryUnreadable)
+                setProblem(Problem::None);
             emit passwordChanged();
             return;
         }
@@ -955,7 +954,10 @@ void Backend::loaded(int generation, const QString &path, const Loaded &result) 
         }
         return;
     }
-    setProblem(Problem::None);
+    // Opening a book from the command line must leave the startup warning
+    // visible until the reader dismisses it or another error replaces it.
+    if (m_problem != Problem::LibraryUnreadable)
+        setProblem(Problem::None);
     cancelPassword();
     clearSearch();
     if (m_saveTimer.isActive())
