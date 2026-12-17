@@ -106,7 +106,6 @@
   "Hold to preview a book on the shelf": "Hold to preview a book on the shelf",
   "Library: books, comics or documents, when it holds more than one": "Library: books, comics or documents, when it holds more than one",
   "Library: mark a book finished, or not": "Library: mark a book finished, or not",
-  "Library: the order, which books, search, and covers, a list or a shelf": "Library: the order, which books, search, and covers, a list or a shelf",
   "Line spacing": "Line spacing",
   "Look up": "Look up",
   "Look up online": "Look up online",
@@ -243,5 +242,11 @@
   "Back to the library  (Esc)": "Back to the library  (Esc)",
   "Started": "Started",
   "Removed “%1”": "Removed “%1”",
-  "Undo": "Undo"
+  "Undo": "Undo",
+  "Switch between shelves, grid and list": "Switch between shelves, grid and list",
+  "Change the sort order": "Change the sort order",
+  "Filter by reading progress": "Filter by reading progress",
+  "Clear filters": "Clear filters",
+  "/ Search   ·   V Change view   ·   ? Shortcuts": "/ Search   ·   V Change view   ·   ? Shortcuts",
+  "↑ Previous   ·   ↓ Next   ·   Esc Close": "↑ Previous   ·   ↓ Next   ·   Esc Close"
 }
