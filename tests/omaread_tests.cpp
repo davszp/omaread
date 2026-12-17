@@ -17,6 +17,7 @@
 #include <QElapsedTimer>
 #include <QTemporaryDir>
 #include <QTextBlock>
+#include <QtConcurrent>
 #include <QtTest>
 
 #include <QAccessible>
@@ -966,6 +967,23 @@ private slots:
         QCOMPARE(book->pageText(1, QRectF(0, 0, 1, 0.5)), QString("2"));
         QVERIFY(book->pageText(1, QRectF(0, 0.6, 1, 0.4)).isEmpty());
         QVERIFY(book->pageLinks(1).isEmpty());
+    }
+
+    void pdfSearchWhileTurningPages() {
+        QTemporaryDir files;
+        Book::Error error;
+        const auto book = Book::load(writePdf(files.path(), 30), 1, &error);
+        QVERIFY(book);
+        auto search = QtConcurrent::run([book] { return book->search("1"); });
+        for (int page : {1, 11, 21}) {
+            QVERIFY(!book->renderPage(page, QSize(300, 600)).isNull());
+            QCOMPARE(book->plainText(page).trimmed(), QString::number(page + 1));
+        }
+        // Pages 1, 10 through 19 and 21 match, with two hits on 11.
+        const auto hits = search.result();
+        QCOMPARE(hits.size(), 13);
+        QCOMPARE(hits.last().section, 20);
+        QCOMPARE(hits.last().context, QString("21"));
     }
 
     void lockedPdfsNeedTheirPassword() {
@@ -4861,7 +4879,8 @@ private slots:
 
         // A locked PDF asks for its password in the window.
         auto *passwordDialog = window->findChild<QObject *>("passwordDialog");
-        backend.openFile(lockPdf(writePdf(files.path(), 2), "sesame"));
+        // The previous PDF may still be rendering from files/paper.pdf.
+        backend.openFile(lockPdf(writePdf(dir.path(), 2), "sesame"));
         QTRY_VERIFY(passwordDialog->property("opened").toBool());
         typeInto(window, "sesame");
         QTest::keyClick(window, Qt::Key_Return);

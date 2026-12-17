@@ -223,8 +223,6 @@ private:
     QHash<QString, QByteArray> m_resources;
     // An EPUB's cover image, by its path inside the archive.
     QString m_coverPath;
-    // Serialize the page operations. Search owns a separate document.
-    mutable QMutex m_pdfMutex;
     // A flowing book's sections as plain text, made on the first search, a
     // section to a core, and kept: laying out a chapter's HTML to read its
     // words is what a search spends its time on.

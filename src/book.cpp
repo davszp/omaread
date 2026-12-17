@@ -9,7 +9,9 @@
 #include <QFileInfo>
 #include <QImageReader>
 #include <QMutex>
+#include <QReadWriteLock>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSet>
 #include <QStringDecoder>
 #include <QTextDocument>
@@ -779,6 +781,16 @@ qint64 Book::totalWords() const {
 
 namespace {
 
+// Poppler calls are serialized across documents. A draw or turn takes
+// the write lock so it goes ahead of a scan asking for its next page.
+// Only one scan at a time may hold the read lock, even across searches.
+QReadWriteLock pdfLock;
+QMutex pdfScanMutex;
+struct PdfScanPage {
+    QMutexLocker<QMutex> scan{&pdfScanMutex};
+    QReadLocker page{&pdfLock};
+};
+
 // A fresh document for every use, as Signed does: poppler 26.08 hangs or
 // aborts when one document draws a page again after drawing another, and
 // loading only parses the cross-reference table, a millisecond or two.
@@ -795,6 +807,7 @@ std::unique_ptr<Poppler::Document> openPdf(const QString &path, const QByteArray
 } // namespace
 
 bool Book::loadPdf(Error *error, const QString &password) {
+    QWriteLocker lock(&pdfLock);
     m_password = password.toUtf8();
     std::unique_ptr<Poppler::Document> document = Poppler::Document::load(path, m_password, m_password);
     if (!document) {
@@ -810,7 +823,10 @@ bool Book::loadPdf(Error *error, const QString &password) {
     if (!metaTitle.isEmpty())
         title = metaTitle;
     author = document->info("Author").simplified();
-    for (int index = 0; index < document->numPages(); ++index) {
+    const int count = document->numPages();
+    lock.unlock();
+    for (int index = 0; index < count; ++index) {
+        PdfScanPage guard;
         const std::unique_ptr<Poppler::Page> page = document->page(index);
         const QSizeF size = page ? page->pageSizeF() : QSizeF();
         aspects << (size.height() > 0 ? size.width() / size.height() : 1.0 / 1.4142);
@@ -826,6 +842,7 @@ bool Book::loadPdf(Error *error, const QString &password) {
             walk(item.children(), depth + 1);
         }
     };
+    lock.relock();
     walk(document->outline(), 0);
     return true;
 }
@@ -1451,7 +1468,7 @@ QString Book::plainText(int section) const {
     }
     switch (kind) {
     case Kind::Pdf: {
-        QMutexLocker lock(&m_pdfMutex);
+        QWriteLocker lock(&pdfLock);
         const auto document = openPdf(path, m_password);
         const auto page = document ? document->page(section) : nullptr;
         return page ? page->text(QRectF()) : QString();
@@ -1475,7 +1492,7 @@ QString Book::plainText(int section) const {
 QString Book::pageText(int index, const QRectF &area) const {
     if (kind != Kind::Pdf || index < 0 || index >= aspects.size())
         return {};
-    QMutexLocker lock(&m_pdfMutex);
+    QWriteLocker lock(&pdfLock);
     const auto document = openPdf(path, m_password);
     const auto page = document ? document->page(index) : nullptr;
     if (!page)
@@ -1490,7 +1507,7 @@ QList<PageLink> Book::pageLinks(int index) const {
     QList<PageLink> links;
     if (kind != Kind::Pdf || index < 0 || index >= aspects.size())
         return links;
-    QMutexLocker lock(&m_pdfMutex);
+    QWriteLocker lock(&pdfLock);
     const auto document = openPdf(path, m_password);
     const auto page = document ? document->page(index) : nullptr;
     if (!page)
@@ -1516,32 +1533,39 @@ QList<SearchHit> Book::search(const QString &words, const std::atomic_bool *canc
     if (needle.isEmpty())
         return hits;
     if (kind == Kind::Pdf) {
-        // The worker owns this document and its pages. Taking the page
-        // lock here would block every turn until the search finished.
+        // Open the document once, but give the reader a turn between
+        // pages. Only Poppler's calls need the lock, not the snippets.
+        QWriteLocker lock(&pdfLock);
         const auto document = openPdf(path, m_password);
-        for (int index = 0; document && index < document->numPages(); ++index) {
+        const int count = document ? document->numPages() : 0;
+        lock.unlock();
+        const auto beforeClose = qScopeGuard([&lock] { lock.relock(); });
+        for (int index = 0; index < count; ++index) {
             if (cancel && *cancel)
                 break;
-            const auto page = document->page(index);
-            if (!page)
-                continue;
-            const QSizeF size = page->pageSizeF();
+            QSizeF size;
+            QList<QRectF> matches;
+            QList<std::pair<QRectF, QString>> boxes;
+            {
+                PdfScanPage guard;
+                const auto page = document->page(index);
+                if (!page)
+                    continue;
+                matches = page->search(needle, Poppler::Page::IgnoreCase | Poppler::Page::IgnoreDiacritics);
+                if (matches.isEmpty() || (cancel && *cancel))
+                    continue;
+                size = page->pageSizeF();
+                // Asking Poppler for each match's line lays the whole
+                // page out again. Take its words just once.
+                for (const auto &box : page->textList())
+                    boxes.append({box->boundingBox(), box->text()});
+            }
             int occurrence = 0;
-            // The page's words are asked for once, and only when it has a
-            // match: asking poppler for each match's line lays the whole
-            // page out again every time, seconds of it for a common word.
-            std::vector<std::unique_ptr<Poppler::TextBox>> boxes;
-            bool asked = false;
             auto lineAt = [&](const QRectF &rect) {
-                if (!asked) {
-                    boxes = page->textList();
-                    asked = true;
-                }
                 QList<std::pair<double, QString>> words;
-                for (const auto &box : boxes) {
-                    const QRectF bounds = box->boundingBox();
+                for (const auto &[bounds, text] : std::as_const(boxes)) {
                     if (bounds.center().y() >= rect.top() && bounds.center().y() <= rect.bottom())
-                        words.append({bounds.x(), box->text()});
+                        words.append({bounds.x(), text});
                 }
                 std::stable_sort(words.begin(), words.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
                 QStringList line;
@@ -1549,7 +1573,7 @@ QList<SearchHit> Book::search(const QString &words, const std::atomic_bool *canc
                     line << word.second;
                 return line.join(' ').simplified();
             };
-            for (const QRectF &rect : page->search(needle, Poppler::Page::IgnoreCase | Poppler::Page::IgnoreDiacritics)) {
+            for (const QRectF &rect : std::as_const(matches)) {
                 if (cancel && *cancel)
                     return hits;
                 SearchHit hit{index, occurrence++,
@@ -1622,7 +1646,7 @@ QImage Book::renderPage(int page, const QSize &requested, const QColor &backgrou
 
     QImage image;
     if (kind == Kind::Pdf) {
-        QMutexLocker lock(&m_pdfMutex);
+        QWriteLocker lock(&pdfLock);
         const auto document = openPdf(path, m_password);
         const auto pdfPage = document ? document->page(page) : nullptr;
         if (pdfPage) {
