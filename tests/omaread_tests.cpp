@@ -4070,6 +4070,14 @@ private slots:
         QTest::keyClick(window, Qt::Key_X);
         QTRY_COMPARE(status->property("text").toString(), QString("No matches"));
         QTRY_VERIFY(status->width() >= status->implicitWidth() - 1);
+        auto *clear = item(window->contentItem(), "clearShelfFilters");
+        QVERIFY(clear);
+        QTRY_VERIFY(clear->isVisible() && clear->width() > 0);
+        QTest::mouseClick(window, Qt::LeftButton, {}, clear->mapToScene(clear->boundingRect().center()).toPoint());
+        QTRY_COMPARE(shown(), 3);
+        QCOMPARE(backend.libraryHidden(), QStringList());
+        QCOMPARE(backend.libraryFilter(), QString("all"));
+        QTRY_VERIFY(!clear->isVisible());
         window->setWidth(1300);
         backend.setLibraryHidden({});
         QTest::keyClick(window, Qt::Key_Escape);
@@ -4859,6 +4867,12 @@ private slots:
 
         // An empty library says how to start, and O asks for a file.
         QVERIFY(item(window->contentItem(), "empty")->isVisible());
+        auto *helpButton = item(window->contentItem(), "emptyHelp");
+        QVERIFY(helpButton && helpButton->isVisible());
+        QTest::mouseClick(window, Qt::LeftButton, {}, helpButton->mapToScene(helpButton->boundingRect().center()).toPoint());
+        QTRY_VERIFY(help->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
         QTest::keyClick(window, Qt::Key_O);
         QCOMPARE(picker.asked, 1);
 
@@ -5062,6 +5076,9 @@ private slots:
         typeInto(window, "line");
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_VERIFY(backend.hitCount() >= 3);
+        auto *hints = item(window->contentItem(), "findKeys");
+        QVERIFY(hints);
+        QTRY_VERIFY(hints->isVisible());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(window->property("reading").toBool());
         const int first = backend.hitIndex();
@@ -5166,6 +5183,10 @@ private slots:
         QCOMPARE(bookshelf->property("count").toInt(), 3);
         QTest::keyClick(window, Qt::Key_Right);
         QCOMPARE(bookshelf->property("currentIndex").toInt(), 1);
+        auto *caption = item(window->contentItem(), "shelfCaption");
+        QVERIFY(caption);
+        QTRY_VERIFY(caption->isVisible());
+        QVERIFY(caption->property("text").toString().contains(window->property("shelf").toList()[1].toMap().value("title").toString()));
         QTest::keyClick(window, Qt::Key_Left);
         QCOMPARE(bookshelf->property("currentIndex").toInt(), 0);
         // Space held takes the chosen book out to look at; let go, it goes back.

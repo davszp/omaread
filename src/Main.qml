@@ -639,8 +639,15 @@ ApplicationWindow {
 
     function moveShelf(key) {
         const view = shelfView
-        if (view === bookshelf)
-            return bookshelf.move(key, rightToLeft)
+        if (view === bookshelf) {
+            bookshelf.move(key, rightToLeft)
+            if (view.count > 0 && !win.undo && !shelfFindBar.visible) {
+                // A new selection can replace a status message, never an Undo.
+                win.toast = ""
+                captionTimer.restart()
+            }
+            return
+        }
         if (view === shelfGrid) {
             const forward = (key === Qt.Key_Right) !== rightToLeft
             if (key === Qt.Key_Left || key === Qt.Key_Right)
@@ -1947,22 +1954,40 @@ ApplicationWindow {
 
                         // A search or a filter with nothing in it: on the shelf, on
                         // the wall where its books would stand, clear of the boards.
-                        Label {
+                        ColumnLayout {
                             anchors.horizontalCenter: parent.horizontalCenter
                             y: bookshelf.visible ? Math.round(bookshelf.floorOf(0) - bookshelf.bookHeight / 2 - height / 2)
                                                  : Math.round((parent.height - height) / 2)
                             width: Math.min(parent.width - 48, 420)
                             visible: win.shelf.length === 0
-                            horizontalAlignment: Text.AlignHCenter
-                            wrapMode: Text.Wrap
-                            color: win.muted
-                            // With types hidden, saying so, as it may be why.
-                            text: (shelfSearch.text.trim() !== "" ? qsTr("No books match “%1”.").arg(shelfSearch.text.trim())
-                                 : backend.libraryFilter === "reading" ? qsTr("Nothing you're reading just now.")
-                                 : backend.libraryFilter === "unread" ? qsTr("Every book here has been started.")
-                                 : backend.libraryFilter === "finished" ? qsTr("No books finished yet.")
-                                 : qsTr("No books here yet."))
-                                 + (win.typesHidden ? " " + qsTr("Showing only: %1.").arg(win.typesName) : "")
+                            Label {
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                maximumLineCount: 3
+                                elide: Text.ElideRight
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.Wrap
+                                color: win.muted
+                                // With types hidden, saying so, as it may be why.
+                                text: (shelfSearch.text.trim() !== "" ? qsTr("No books match “%1”.").arg(shelfSearch.text.trim())
+                                     : backend.libraryFilter === "reading" ? qsTr("Nothing you're reading just now.")
+                                     : backend.libraryFilter === "unread" ? qsTr("Every book here has been started.")
+                                     : backend.libraryFilter === "finished" ? qsTr("No books finished yet.")
+                                     : qsTr("No books here yet."))
+                                     + (win.typesHidden ? " " + qsTr("Showing only: %1.").arg(win.typesName) : "")
+                            }
+                            Button {
+                                objectName: "clearShelfFilters"
+                                Layout.alignment: Qt.AlignHCenter
+                                text: qsTr("Clear filters")
+                                flat: true
+                                focusPolicy: Qt.NoFocus
+                                onClicked: {
+                                    backend.libraryFilter = "all"
+                                    win.showTypes(win.libraryTypes)
+                                    win.closeShelfFind()
+                                }
+                            }
                         }
                     }
                 }
@@ -2210,10 +2235,18 @@ ApplicationWindow {
                     DialogButton {
                         id: openButton
                         Layout.alignment: Qt.AlignHCenter
-                        text: qsTr("Open…")
+                        text: qsTr("Open…") + "  (O)"
                         primary: true
                         focusPolicy: Qt.NoFocus
                         onClicked: backend.pickFile()
+                    }
+                    Button {
+                        objectName: "emptyHelp"
+                        Layout.alignment: Qt.AlignHCenter
+                        text: qsTr("Keyboard shortcuts") + "  (?)"
+                        flat: true
+                        focusPolicy: Qt.NoFocus
+                        onClicked: help.open()
                     }
                 }
             }
@@ -2867,6 +2900,7 @@ ApplicationWindow {
                             Keys.onDownPressed: if (backend.hitCount > 0) backend.nextHit()
                         }
                         Label {
+                            id: findStatus
                             objectName: "findStatus"
                             Layout.fillWidth: true
                             color: win.muted
@@ -2879,6 +2913,14 @@ ApplicationWindow {
                                   ? qsTr("Enter to search")
                                 : backend.hitCount === 0 ? qsTr("No matches")
                                 : qsTr("%1 of %2").arg(win.number(backend.hitIndex + 1)).arg(win.number(backend.hitCount))
+                        }
+                        Label {
+                            objectName: "findKeys"
+                            visible: backend.hitCount > 0 && !backend.searching && findField.words === backend.query
+                                     && findRow.width >= 280 + findStatus.implicitWidth + implicitWidth + 2 * findRow.spacing
+                            text: qsTr("↑ Previous   ·   ↓ Next   ·   Esc Close")
+                            font.pixelSize: win.figureSize
+                            color: win.muted
                         }
                     }
                 }
@@ -3057,6 +3099,43 @@ ApplicationWindow {
             column: backend.paged ? 0 : prose.width + 64
             footer: statusBar.visible ? statusBar.height : 0
             header: backTo.visible ? backTo.height : 0
+        }
+
+        // Briefly name a spine while moving with the arrow keys. Leave the
+        // books alone at rest and keep any pending Undo available.
+        Timer { id: captionTimer; interval: 2500 }
+        Column {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 12
+            visible: captionTimer.running && win.shelfKeys && win.shelfView === bookshelf
+                     && bookshelf.peeking < 0 && !shelfFindBar.visible && !shelfMenu.visible
+                     && win.toast === "" && backend.error === "" && !!book
+            readonly property var book: win.shelf[bookshelf.currentIndex]
+            width: Math.min(parent.width - 48, Math.max(caption.implicitWidth, captionKeys.implicitWidth))
+            Label {
+                id: caption
+                objectName: "shelfCaption"
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                text: parent.book ? [parent.book.title, parent.book.author].filter(Boolean).join(" · ") : ""
+                leftPadding: 12
+                rightPadding: 12
+                topPadding: 6
+                background: Rectangle { color: win.panel }
+            }
+            Label {
+                id: captionKeys
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: qsTr("/ Search   ·   V Change view   ·   ? Shortcuts")
+                font.pixelSize: win.figureSize
+                wrapMode: Text.Wrap
+                padding: 6
+                background: Rectangle { color: win.panel }
+            }
         }
 
         // In the library, which has no footer, the same word sits where the
