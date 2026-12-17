@@ -419,6 +419,25 @@ QString writeChapterEpub(const QString &path, const QByteArray &body, const QByt
     return writeZip(path, files + more) ? path : QString();
 }
 
+// Two chapters followed by a colophon that doesn't count toward progress.
+QString writeEndingEpub(const QString &path, int paragraphs) {
+    const QByteArray container = R"(<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+        <rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>)";
+    const QByteArray opf = R"(<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+        <manifest>
+          <item id="one" href="one.xhtml" media-type="application/xhtml+xml"/>
+          <item id="two" href="two.xhtml" media-type="application/xhtml+xml"/>
+          <item id="end" href="end.xhtml" media-type="application/xhtml+xml"/>
+        </manifest>
+        <spine><itemref idref="one"/><itemref idref="two"/><itemref idref="end"/></spine></package>)";
+    const QByteArray html = R"(<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">)";
+    const QByteArray last = html + "<body>" + QByteArray("<p>The last chapter.</p>").repeated(paragraphs) + "</body></html>";
+    return writeZip(path, {{"mimetype", "application/epub+zip"}, {"META-INF/container.xml", container},
+                           {"content.opf", opf}, {"one.xhtml", html + "<body><p>Once upon a time.</p></body></html>"},
+                           {"two.xhtml", last}, {"end.xhtml", html + R"(<body epub:type="colophon"><p>Set in type.</p></body></html>)"}})
+               ? path : QString();
+}
+
 // A drawing that takes minutes to draw: ten levels, each using the one below ten times.
 QByteArray slowDrawing() {
     QByteArray svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" "
@@ -2825,6 +2844,60 @@ private slots:
         backend.close();
         QVERIFY(backend.library().first().toMap().value("finished").toBool());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void windowFinishesBeforeTheColophon_data() {
+        QTest::addColumn<int>("paragraphs");
+        QTest::newRow("one page") << 1;
+        QTest::newRow("several pages") << 100;
+    }
+
+    void windowFinishesBeforeTheColophon() {
+        QFETCH(int, paragraphs);
+        QTemporaryDir dir, files;
+        const QString path = writeEndingEpub(files.filePath("ending.epub"), paragraphs);
+        QVERIFY(!path.isEmpty());
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        FakePicker picker;
+        Backend backend(dir.filePath("state"), &picker);
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("omaread", backend.createPageProvider());
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        backend.setTransition("none");
+        backend.openFile(path);
+        QTRY_COMPARE(backend.sectionCount(), 3);
+        QTRY_VERIFY(backend.pageCount() >= 3 && !backend.countingPages());
+        QSignalSpy finished(&backend, &Backend::bookFinished);
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_COMPARE(backend.section(), 1);
+        if (paragraphs > 1) {
+            QTRY_VERIFY(window->property("pageTops").toList().size() >= 3);
+            const auto tops = window->property("pageTops").toList();
+            auto *view = item(window->contentItem(), "view");
+            QVERIFY(view);
+            // The last page can stop just short of the scroll limit.
+            view->setProperty("contentHeight", tops.last().toDouble() + view->height() + 0.5);
+            QCoreApplication::processEvents();
+            view->setProperty("contentY", tops[tops.size() - 2]);
+            QCOMPARE(finished.count(), 0);
+            QTest::keyClick(window, Qt::Key_Space);
+            QTRY_COMPARE(view->property("contentY").toDouble(), tops.last().toDouble());
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(backend.progress(), 1.0, 1000);
+        QCOMPARE(backend.section(), 1);
+        QCOMPARE(finished.count(), 1);
+        backend.close();
+        QVERIFY(backend.library().first().toMap().value("finished").toBool());
     }
 
     void windowAsksBeforeForgettingABooksMarks() {

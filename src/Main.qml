@@ -817,7 +817,7 @@ ApplicationWindow {
     function restoreAfterJump() {
         restore()
         // A short final chapter has no scroll change to report the last page.
-        if (!backend.paged && backend.section + 1 === backend.sectionCount && pageTops.length === 1)
+        if (backend.inLastReadingSection && pageTops.length === 1)
             backend.position = 1
     }
     function restore() {
@@ -2337,8 +2337,7 @@ ApplicationWindow {
                                     placedY = contentY
                                     // The last page can start a little before the
                                     // scroll limit, with space below the last line.
-                                    const last = !backend.paged && backend.section + 1 === backend.sectionCount
-                                                 && contentY >= win.lastPageTop - 1
+                                    const last = backend.inLastReadingSection && contentY >= win.lastPageTop - 1
                                     backend.position = last ? 1 : contentY / (contentHeight - height)
                                     win.tellCharacter()
                                 }

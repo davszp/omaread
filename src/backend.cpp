@@ -567,6 +567,17 @@ int Backend::pageOfEntry(int index) const {
     return m_pagesBefore.value(section) + std::max(1, int(it - starts.begin()));
 }
 
+bool Backend::inLastReadingSection() const {
+    if (!m_book || paged())
+        return false;
+    // The last words counted by progress() may come before an EPUB's
+    // endnotes, index or colophon. A wordless book counts every section.
+    for (int i = sectionCount() - 1; i >= 0; --i)
+        if (m_book->reading[i] && m_book->words[i] > 0)
+            return m_section == i;
+    return m_section + 1 == sectionCount();
+}
+
 double Backend::progress() const {
     const int count = sectionCount();
     if (count == 0)

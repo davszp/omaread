@@ -49,6 +49,7 @@ class Backend : public QObject {
     Q_PROPERTY(QUrl baseUrl READ baseUrl NOTIFY bookChanged)
 
     Q_PROPERTY(int section READ section NOTIFY sectionChanged)
+    Q_PROPERTY(bool inLastReadingSection READ inLastReadingSection NOTIFY sectionChanged)
     Q_PROPERTY(int tocIndex READ tocIndex NOTIFY chapterChanged)
     Q_PROPERTY(QString text READ text NOTIFY textChanged)
     // The links on the pages shown, each {page, x, y, width, height, target, url}
@@ -187,6 +188,7 @@ public:
     QUrl baseUrl() const;
 
     int section() const { return m_section; }
+    bool inLastReadingSection() const;
     int tocIndex() const;
     QString text() const { return m_text; }
     QVariantList links() const { return m_links; }
