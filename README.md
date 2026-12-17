@@ -12,6 +12,8 @@ omaread open book.epub
 
 There is one Omaread window. Opening another book, from a terminal or a file manager, brings that window forward with the book in it.
 
+If you're writing a note, the new book waits until you keep the note with `Ctrl+Enter` or cancel with `Esc`.
+
 ## Reading
 
 An EPUB is set the way the book itself sets it, from its own stylesheet: first-line indents, small capitals, centered headings, scene breaks, epigraphs, and the indented lines of poems. Its colors and typeface are left out, so every book follows the theme and your reading settings: `S` chooses serif or sans, the text size, line spacing, column width, and ragged or justified lines. Title pages drawn in black ink take the theme's text color.
@@ -22,7 +24,7 @@ Like a printed book's running head, the footer names the part and chapter, "Part
 
 ## Finding your way
 
-`T`, or a click on the chapter's name in the footer, opens the contents over the page, set like a printed book's contents page in the book's own type, with leaders to each chapter's page and, for a chapter named only by its number, the words it begins with. It opens on the chapter being read, with the parts you aren't in folded to one line each; `Enter` goes to the chapter chosen, or opens out a folded part, and `→` and `←` open and fold them. `Ctrl+N` opens the notebook in a dialog of the same kind: your bookmarks, highlights and notes together in reading order, filtered by kind with `Tab`; `Enter` goes to the one chosen, and `Delete` removes it. `G` skims the whole book a page or a chapter at a time, showing each page's first lines, and goes to a page by its number. `/` searches the book for words that begin with what you type, listing each match in the words around it; `Esc` puts the list away and keeps the matches, for `N` and `Shift+N` to go through, until `Esc` again. After any jump, through the contents, a link, a bookmark or a search, `Backspace` goes back to where you were. `Tab` steps through the links and note numbers on the page, for the keyboard.
+`T`, or a click on the chapter's name in the footer, opens the contents over the page, set like a printed book's contents page in the book's own type, with leaders to each chapter's page and, for a chapter named only by its number, the words it begins with. It opens on the chapter being read, with the parts you aren't in folded to one line each; `Enter` goes to the chapter chosen, or opens out a folded part, and `→` and `←` open and fold them. `Ctrl+N` opens the notebook in a dialog of the same kind: your bookmarks, highlights and notes together in reading order, filtered by kind with `Tab`; `Enter` goes to the one chosen, and `Delete` removes it. In Notes, `Delete` keeps the highlighted passage. In All or Highlights, deleting a highlight removes its note too. Use `Ctrl+Z` to undo removals while the notebook is open. `G` skims the whole book a page or a chapter at a time, showing each page's first lines, and goes to a page by its number. `/` searches the book for words that begin with what you type, listing each match in the words around it; `Esc` puts the list away and keeps the matches, for `N` and `Shift+N` to go through, until `Esc` again. After any jump, through the contents, a link, a bookmark or a search, `Backspace` goes back to where you were. `Tab` steps through the links and note numbers on the page, for the keyboard.
 
 ## Highlights and notes
 
@@ -34,7 +36,9 @@ Choose words with the mouse, or drag across a PDF's page, to highlight them in o
 
 The library stands every book you've opened on a shelf, by its spine, the one you read last first, and opens each at the place you stopped. `S` orders it by title, author or progress, `Tab` shows only the books you're reading, haven't started or have finished, `T` shows only its books, its comics or its documents when it holds more than one of those, and the order's menu shows or hides each, `/` searches titles and authors, and `V` goes round the shelf, the books turned with their covers out, a grid of covers with how far you've read, and a list. `L` changes how the spines look. `-` shows a shelf more at once and `+` a shelf fewer, down to one with its books large, `0` as many as usually stand in the window; it's the books' size that is kept, so a larger window shows more shelves of them, `Ctrl` with the wheel or a pinch do the same, and `Z` steps back until every shelf is in view, where a book chosen, or `Z` again, goes back up to it. A right click on the shelf has all of it in a menu. A book is marked finished when you reach its end, and `M` marks one by hand. Books you put in `~/Books` join the library by themselves. Beside its name: the time you've read today and this week, and the books finished this year.
 
-The library lives in `~/.local/state/omaread/library.json`, and covers are kept small in `~/.cache/omaread/covers`.
+The library lives in `~/.local/state/omaread/library.json`, and covers are kept small in `~/.cache/omaread/covers`. Omaread skips covers for encrypted PDFs. Highlights and notes you choose to keep, including quoted text, are saved in the library.
+
+If Omaread can't read the library file, it warns you and leaves the file alone. The read-only banner stays visible. You can still draft a note and press `Ctrl+Enter` to copy it. Paste it somewhere safe before closing the editor. Restore read access and reopen Omaread to save changes again.
 
 ## Comics and PDFs
 
@@ -92,6 +96,7 @@ omaread skill install               # teach coding agents to use these commands
 | Library | |
 | --- | --- |
 | `O` | Open a book or document, also by dropping it on the window |
+| Hold `Space` | Preview the selected book on the shelf, then release to put it back |
 | arrows, `Enter`, `Delete` | Choose a book, open it, or forget it |
 | `Ctrl`+`Z` | Put back the book just forgotten |
 | `S` `Tab` `/` `V` | Order, which books, search, shelf, covers or a list |

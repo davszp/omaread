@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <memory>
+#include <variant>
 
 #include "book.h"
 #include "layout.h"
@@ -30,6 +31,8 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList library READ library NOTIFY libraryChanged)
     Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
+    // Decided once at startup, independent of the dismissible warning.
+    Q_PROPERTY(bool canSave READ canSave CONSTANT)
     // The file name of a PDF that needs a password, while the window asks for one.
     Q_PROPERTY(QString passwordFor READ passwordFor NOTIFY passwordChanged)
     Q_PROPERTY(bool passwordWrong READ passwordWrong NOTIFY passwordChanged)
@@ -49,6 +52,7 @@ class Backend : public QObject {
     Q_PROPERTY(QUrl baseUrl READ baseUrl NOTIFY bookChanged)
 
     Q_PROPERTY(int section READ section NOTIFY sectionChanged)
+    Q_PROPERTY(bool inLastReadingSection READ inLastReadingSection NOTIFY sectionChanged)
     Q_PROPERTY(int tocIndex READ tocIndex NOTIFY chapterChanged)
     Q_PROPERTY(QString text READ text NOTIFY textChanged)
     // The links on the pages shown, each {page, x, y, width, height, target, url}
@@ -84,6 +88,9 @@ class Backend : public QObject {
     Q_PROPERTY(bool tintPages READ tintPages WRITE setTintPages NOTIFY settingsChanged)
     // Two pages side by side, as a printed book or comic opens.
     Q_PROPERTY(bool spread READ spread WRITE setSpread NOTIFY settingsChanged)
+    Q_PROPERTY(bool panelView READ panelView WRITE setPanelView NOTIFY sectionChanged)
+    Q_PROPERTY(int step READ step NOTIFY sectionChanged)
+    Q_PROPERTY(int stepBack READ stepBack NOTIFY sectionChanged)
     // How a page turns: one of transitions, "slide" by default.
     Q_PROPERTY(QString transition READ transition WRITE setTransition NOTIFY settingsChanged)
     Q_PROPERTY(QStringList transitions READ transitions CONSTANT)
@@ -119,6 +126,7 @@ class Backend : public QObject {
     // The bookmarks and highlights together, in reading order, each with its
     // kind ("bookmark" or "highlight") and its index in its own list.
     Q_PROPERTY(QVariantList notebook READ notebook NOTIFY notebookChanged)
+    Q_PROPERTY(bool canUndoRemoval READ canUndoRemoval NOTIFY notebookChanged)
     // Time spent reading, today and these last seven days, in minutes, and
     // the books finished this year: {today, week, finishedThisYear}.
     Q_PROPERTY(QVariantMap readingStats READ readingStats NOTIFY statsChanged)
@@ -167,6 +175,7 @@ public:
     QVariantList library() const;
     bool loading() const { return m_loading; }
     QString error() const;
+    bool canSave() const { return m_canSave; }
     QString passwordFor() const;
     bool passwordWrong() const { return m_passwordWrong; }
 
@@ -184,6 +193,7 @@ public:
     QUrl baseUrl() const;
 
     int section() const { return m_section; }
+    bool inLastReadingSection() const;
     int tocIndex() const;
     QString text() const { return m_text; }
     QVariantList links() const { return m_links; }
@@ -221,6 +231,10 @@ public:
     void setInk(const QColor &ink);
     bool spread() const { return m_spread; }
     void setSpread(bool spread);
+    bool panelView() const { return m_panelView; }
+    void setPanelView(bool enabled);
+    int step() const { return pageStep(m_section); }
+    int stepBack() const { return pageStep(m_section - 2); }
     QString transition() const { return m_transition; }
     void setTransition(const QString &transition);
     static QStringList transitions() { return {"slide", "flip", "cover", "fade", "none"}; }
@@ -240,6 +254,7 @@ public:
     void setRightToLeft(bool rightToLeft);
     QVariantList highlights() const;
     QVariantList notebook() const;
+    bool canUndoRemoval() const { return !m_removals.isEmpty(); }
     bool canGoBack() const { return !m_back.isEmpty(); }
     bool canGoForward() const { return !m_forward.isEmpty(); }
     int minutesLeftInChapter() const;
@@ -338,7 +353,10 @@ public:
     Q_INVOKABLE QString pageText(int page, double x, double y, double width, double height) const;
     Q_INVOKABLE void setHighlightColor(int index, const QString &color);
     Q_INVOKABLE void setHighlightNote(int index, const QString &note);
+    Q_INVOKABLE void removeNote(int index);
     Q_INVOKABLE void removeHighlight(int index);
+    Q_INVOKABLE void undoRemoval();
+    Q_INVOKABLE void clearRemovals();
     Q_INVOKABLE void goToHighlight(int index);
     // Draws this section's highlights in a chapter's text, colors by name.
     // Also gives the links and note numbers the link color, Qt's own being a
@@ -451,7 +469,7 @@ signals:
     void settingsChanged();
 
 private:
-    enum class Problem { None, Missing, Unreadable, Unsupported, Empty, Protected, Picker, Unsaved };
+    enum class Problem { None, Missing, Unreadable, Unsupported, Empty, Protected, Picker, Unsaved, LibraryUnreadable };
     struct Entry {
         QString path, title, author, kind;
         int section = 0, sections = 0;
@@ -488,6 +506,9 @@ private:
         double edge = -1;
         // And how busy it is there: how far its lightness strays, 0 to 0.5.
         double edgeSpread = 0;
+        // An encrypted PDF deliberately has no cover. Only check it again
+        // when the file changes.
+        QString encryptedOf = {};
     };
     struct Loaded {
         std::shared_ptr<Book> book;
@@ -509,14 +530,24 @@ private:
     void setTarget(int target);
     void updateText();
     void updateLinks();
+    int pageStep(int page) const;
+    void updateSpread();
     void showHit(int index);
     void remember();
     void scheduleSave();
-    void readState();
+    bool readState();
 
     QString m_stateFile;
+    bool m_canSave = true;
     FilePicker *m_picker = nullptr;
     QList<Entry> m_library;
+    // In the modal notebook only removals can change the lists. Undo in
+    // reverse order so every index is back where it was when we need it.
+    struct Removal {
+        int index;
+        std::variant<Bookmark, Highlight, QString> removed;
+    };
+    QList<Removal> m_removals;
     // The book last forgotten and where it stood, for it to be put back.
     std::optional<Entry> m_forgotten;
     qsizetype m_forgottenAt = 0;
@@ -560,7 +591,7 @@ private:
     QTimer m_coverRetry;
     QTimer m_filledTimer;
     bool m_coverBusy = false;
-    QString coverFile(const QString &path) const;
+    QString coverFile(const QString &path, const QString &kind = {}) const;
     void fillCovers();
     // Each cover's color, found in the background from its saved image.
     QSet<QString> m_toneTried;
@@ -629,6 +660,7 @@ private:
     QString m_columnWidth = "medium";
     bool m_justify = false;
     bool m_spread = false;
+    bool m_panelView = false;
     // As on a Kindle, pages change at once until the reader picks a turn.
     QString m_transition = "none";
     QTimer m_saveTimer;

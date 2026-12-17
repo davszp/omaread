@@ -3,22 +3,39 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 
-// A note on a highlight: Ctrl+Enter keeps it, Escape leaves it as it was.
+// Ctrl+Enter keeps a note, or copies a read-only draft without closing it.
 Popup {
     id: noteEditor
-    // The page has the keys again, not whatever had them before.
-    onClosed: if (backend.open) win.giveKeysBack()
+    // A second launch can hand us another book while this note is being
+    // written. Keep the original book and its highlights until Keep or Cancel.
+    onAboutToShow: {
+        backend.holdOpening(true)
+        noteInput.forceActiveFocus()
+    }
+    onClosed: {
+        backend.holdOpening(false)
+        if (backend.open) win.giveKeysBack()
+    }
     objectName: "noteEditor"
     // There and gone at once, as in Plain and Folio.
     enter: Transition {}
     exit: Transition {}
     property int index: -1
+    property string passage: ""
+    property bool copied: false
     function edit(at) {
         index = at
         noteInput.text = at >= 0 && at < backend.highlights.length ? backend.highlights[at].note : ""
         open()
     }
-    function keep() {
+    function submit() {
+        if (!backend.canSave) {
+            if (noteInput.text.trim() !== "") {
+                backend.copyText(noteInput.text)
+                copied = true
+            }
+            return
+        }
         backend.setHighlightNote(index, noteInput.text)
         close()
     }
@@ -31,9 +48,9 @@ Popup {
     focus: true
     padding: 20
     background: DialogBackground {}
-    onAboutToShow: noteInput.forceActiveFocus()
     Shortcut { sequence: "Alt+C"; enabled: noteEditor.opened; onActivated: noteEditor.close() }
-    Shortcut { sequence: "Alt+K"; enabled: noteEditor.opened; onActivated: noteEditor.keep() }
+    // Still consume Alt+K in a read-only draft so it can't type a stray K.
+    Shortcut { sequence: "Alt+K"; enabled: noteEditor.opened; onActivated: if (backend.canSave) noteEditor.submit() }
 
     contentItem: ColumnLayout {
         spacing: 12
@@ -43,26 +60,35 @@ Popup {
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignLeft
             text: noteEditor.index >= 0 && noteEditor.index < backend.highlights.length
-                  ? backend.highlights[noteEditor.index].text : ""
+                  ? backend.highlights[noteEditor.index].text : noteEditor.passage
+            visible: text !== ""
+            textFormat: Text.PlainText
             font.family: prose.font.family
             font.italic: true
             color: win.muted
             wrapMode: Text.Wrap
-            maximumLineCount: 4
+            maximumLineCount: backend.canSave ? 4 : 2
             elide: Text.ElideRight
+        }
+        Label {
+            Layout.fillWidth: true
+            visible: !backend.canSave
+            text: qsTr("This note won’t be saved. Copy it elsewhere, then restore library access and reopen Omaread.")
+            wrapMode: Text.Wrap
         }
         ScrollView {
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.round(win.uiSize * 9)
+            Layout.preferredHeight: Math.min(Math.round(win.uiSize * 9), win.height * 0.3)
             TextArea {
                 id: noteInput
                 objectName: "noteInput"
                 placeholderText: qsTr("Your note")
+                onTextChanged: noteEditor.copied = false
                 wrapMode: TextEdit.Wrap
                 Material.roundedScale: theme.radius
                 Keys.onPressed: event => {
                     if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ControlModifier)) {
-                        noteEditor.keep()
+                        noteEditor.submit()
                         event.accepted = true
                     }
                 }
@@ -72,7 +98,9 @@ Popup {
             Layout.fillWidth: true
             Label {
                 Layout.fillWidth: true
-                text: qsTr("Ctrl+Enter to keep  ·  Esc to cancel")
+                text: backend.canSave ? qsTr("Ctrl+Enter to keep  ·  Esc to cancel")
+                    : noteEditor.copied ? qsTr("Copied") : qsTr("Ctrl+Enter to copy")
+                wrapMode: Text.Wrap
                 color: win.muted
                 font.pixelSize: Math.round(win.uiSize * 6 / 7)
             }
@@ -85,9 +113,11 @@ Popup {
             }
             DialogButton {
                 primary: true
-                text: qsTr("Keep")
-                formattedText: qsTr("<u>K</u>eep")
-                onClicked: noteEditor.keep()
+                objectName: "noteSubmit"
+                text: backend.canSave ? qsTr("Keep") : qsTr("Copy note")
+                formattedText: backend.canSave ? qsTr("<u>K</u>eep") : ""
+                enabled: backend.canSave || noteInput.text.trim() !== ""
+                onClicked: noteEditor.submit()
             }
         }
     }

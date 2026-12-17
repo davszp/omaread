@@ -57,7 +57,7 @@ Flickable {
     // pressed a little to fill it exactly.
     function perViewFor(w, h) { return Math.max(1, Math.round(h / (naturalFor(w) + 43))) }
     readonly property int perView: fullBleed ? perViewFor(across, down) : 0
-    readonly property real rowHeight: fullBleed && height > 0 ? (moving ? rowAt(unit) : height / perView)
+    readonly property real rowHeight: fullBleed && height > 0 ? (resizingBooks ? rowAt(unit) : height / perView)
                                                               : headroom + naturalBook - setBack + surface + edge
     function bookHeightFor(row) { return Math.max(120, Math.round(row - (22 - 5 + 14 + 12))) }
     readonly property int tallest: bookHeightFor(rowHeight / unit)
@@ -172,7 +172,7 @@ Flickable {
     // start, or comes back up as room is made. Not so when it's the window
     // that changes, or when there are too many books to move well.
     property bool moves: true
-    property bool moving: false
+    property bool resizingBooks: false
     property real fromUnit: 1
     property real toUnit: 1
     property real fromRow: 0
@@ -180,8 +180,8 @@ Flickable {
     // The shelves it shows, or is on its way to showing, and whether the
     // books fill no more than those: what a step more or fewer goes by,
     // not by how many it happens to show part way there.
-    readonly property int shelves: moving ? perViewFor(width / toUnit, height / toUnit) : perView
-    readonly property bool allInView: moving
+    readonly property int shelves: resizingBooks ? perViewFor(width / toUnit, height / toUnit) : perView
+    readonly property bool allInView: resizingBooks
         ? pack(width / toUnit, bookHeightFor(height / toUnit / shelves)).row + 1 + (footCovered ? 1 : 0) <= shelves
         : layout.rows <= perView
     // The shelf at the view's top stays there as the case changes under it.
@@ -193,14 +193,14 @@ Flickable {
         const asked = ready && (shelfHeight !== askedHeight || overview !== askedOverview)
         askedHeight = shelfHeight
         askedOverview = overview
-        if (wanted === unit && !moving)
+        if (wanted === unit && !resizingBooks)
             return
         if (asked && moves && visible && height > 0 && count <= 250) {
             glide.stop()
             // From where it is, which is part way if it was already on its
             // way: a shelf's height then is what it had come to.
             const row = rowHeight
-            if (!moving) {
+            if (!resizingBooks) {
                 heldRow = Math.round(contentY / row)
                 movingLayout = restLayout
             }
@@ -210,12 +210,12 @@ Flickable {
             fromUnit = unit
             toUnit = wanted
             fromRow = row
-            moving = true
+            resizingBooks = true
             growth.restart()
             return
         }
         growth.stop()
-        moving = false
+        resizingBooks = false
         if (asked)
             settling.restart()
         unit = wanted
@@ -231,7 +231,7 @@ Flickable {
     // when their number changes, and that many times over is slow.
     property int boards: 0
     readonly property int rowsNeeded: layout.rows
-    onRowsNeededChanged: if (!moving || rowsNeeded > boards) boards = rowsNeeded
+    onRowsNeededChanged: if (!resizingBooks || rowsNeeded > boards) boards = rowsNeeded
 
     // The size is all that changes, a moment at a time, and the books are
     // stood once for each: a shelf's height on the way goes by the size.
@@ -241,13 +241,13 @@ Flickable {
         return Math.abs(whole) < 0.0001 ? toRow : fromRow * Math.pow(toRow / fromRow, Math.log(size / fromUnit) / whole)
     }
     onGrownChanged: {
-        if (!moving)
+        if (!resizingBooks)
             return
         unit = fromUnit * Math.pow(toUnit / fromUnit, grown)
         movingLayout = stand()
         contentY = Math.max(0, Math.min(heldRow * rowHeight, layout.used - height))
     }
-    onMovingChanged: if (!moving) boards = rowsNeeded
+    onResizingBooksChanged: if (!resizingBooks) boards = rowsNeeded
     // Once there, each book is laid out for the size it now is: a few at a
     // time from the top, as all of them at once is a moment nothing moves.
     property int landed: 0
@@ -261,7 +261,7 @@ Flickable {
         }
     }
     function land() { landed = 0; lands.restart() }
-    function drawnAsPlaced(index) { return !moving && (!lands.running || index < landed) }
+    function drawnAsPlaced(index) { return !resizingBooks && (!lands.running || index < landed) }
     NumberAnimation {
         id: growth
         target: shelf
@@ -272,7 +272,7 @@ Flickable {
         easing.type: Easing.InOutCubic
         onFinished: {
             shelf.land()
-            shelf.moving = false
+            shelf.resizingBooks = false
             shelf.unit = shelf.wanted
             Qt.callLater(() => { shelf.scrollToRow(Math.round(shelf.contentY / shelf.rowHeight)); shelf.positionViewAtIndex(shelf.currentIndex) })
         }
@@ -342,8 +342,8 @@ Flickable {
     // the case grows or shrinks it's worked out once for each size on the
     // way, not once for each thing that changes with the size: that many
     // times over, for every book, is too slow to move smoothly.
-    readonly property var layout: moving ? movingLayout : (restLayout || movingLayout)
-    readonly property var restLayout: moving ? null : stand()
+    readonly property var layout: resizingBooks ? movingLayout : (restLayout || movingLayout)
+    readonly property var restLayout: resizingBooks ? null : stand()
     property var movingLayout: null
     function stand() {
         // Stood at the usual size, in a case as much smaller or larger.
@@ -357,7 +357,7 @@ Flickable {
         // instead, but for the first and last of the way: shared out, every
         // book of a shelf would step aside at once each time one more came
         // up to it or left it, and the whole case go by fits and starts.
-        const spread = moving ? Math.pow(2 * grown - 1, 4) : 1
+        const spread = resizingBooks ? Math.pow(2 * grown - 1, 4) : 1
         for (let first = 0; first < slots.length;) {
             let last = first
             while (last + 1 < slots.length && slots[last + 1].row === slots[first].row)
@@ -374,7 +374,7 @@ Flickable {
         const used = model.length > 0 ? row + 1 : 0
         if (fullBleed) {
             // As many as fill the view, of whatever height they are just now.
-            const rows = Math.max(used + (footCovered ? 1 : 0), moving ? Math.ceil(height / rowHeight - 0.001) : perView)
+            const rows = Math.max(used + (footCovered ? 1 : 0), resizingBooks ? Math.ceil(height / rowHeight - 0.001) : perView)
             // The last book of a shelf with room left leans on the one
             // before it, as a book does with nothing to hold it up: on its
             // foot's near corner, its head against its neighbour's, or its
@@ -522,8 +522,8 @@ Flickable {
         }
     }
     // A new size or fewer books: back onto a shelf.
-    onRowHeightChanged: if (fullBleed && !moving) Qt.callLater(() => scrollToRow(Math.round(contentY / rowHeight)))
-    onLastRowChanged: if (fullBleed && !moving && contentY > lastRow * rowHeight) Qt.callLater(() => scrollToRow(lastRow))
+    onRowHeightChanged: if (fullBleed && !resizingBooks) Qt.callLater(() => scrollToRow(Math.round(contentY / rowHeight)))
+    onLastRowChanged: if (fullBleed && !resizingBooks && contentY > lastRow * rowHeight) Qt.callLater(() => scrollToRow(lastRow))
 
     // The bookcase, in the theme's colors: a wall a shade below the page,
     // boards and sides in the panels' color.
@@ -686,7 +686,7 @@ Flickable {
             height: drawn.h
             visible: place.span > 0
             // Not while its book is on its way to another shelf.
-            readonly property Item book: shelf.moving ? books.itemAt(index) : null
+            readonly property var book: shelf.resizingBooks ? books.itemAt(index) : null
             opacity: book && book.hopping ? 0 : shelf.settled
             // Leaning as its book does, and standing as it stands up.
             property real lean: index === shelf.currentIndex || index === shelf.peeking ? 0 : place.lean || 0
@@ -780,7 +780,7 @@ Flickable {
             property int seenRow: -1
             readonly property bool hopping: hop.running
             onPlaceChanged: {
-                if (shelf.moving && seenRow >= 0 && place.row !== seenRow) {
+                if (shelf.resizingBooks && seenRow >= 0 && place.row !== seenRow) {
                     dy = (place.row > seenRow ? -0.16 : 0.16) * place.h
                     hop.restart()
                 }
@@ -1188,7 +1188,7 @@ Flickable {
                     // Not while the case grows or shrinks: the book under
                     // the pointer then isn't the one that was clicked for,
                     // as a double click's second finds.
-                    if (shelf.moving)
+                    if (shelf.resizingBooks)
                         return
                     shelf.currentIndex = slot.index
                     if (mouse.button === Qt.RightButton) {

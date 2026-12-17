@@ -95,6 +95,8 @@ public:
     // The width over height of every section: pages for a paged book, and 0
     // for a flowing one.
     QList<double> aspects;
+    // A picture much wider than the median page stands on its own.
+    double usualAspect = 0;
     // A flowing book's sections: HTML for an EPUB, Markdown, or plain text.
     QStringList sections;
     // An EPUB's footnotes and endnotes, as HTML like a section's, by
@@ -146,6 +148,8 @@ public:
     // The same, for a page already drawn.
     static QList<QRectF> findPanels(const QImage &page, bool rightToLeft);
 
+    // An encrypted PDF never supplies a thumbnail, even while unlocked.
+    bool encrypted = false;
     // The book's cover, no taller than height: an EPUB's cover image, or a
     // PDF's or comic's first page. Null for a book without one.
     QImage cover(int height) const;
@@ -219,8 +223,6 @@ private:
     QHash<QString, QByteArray> m_resources;
     // An EPUB's cover image, by its path inside the archive.
     QString m_coverPath;
-    // Poppler isn't safe to use from two threads at once.
-    mutable QMutex m_pdfMutex;
     // A flowing book's sections as plain text, made on the first search, a
     // section to a core, and kept: laying out a chapter's HTML to read its
     // words is what a search spends its time on.
