@@ -3224,7 +3224,8 @@ ApplicationWindow {
         dim: false
         focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        padding: 8
+        width: Math.min(implicitWidth, win.width - 16)
+        padding: 5
         background: Rectangle {
             color: win.panel
             border.color: win.edge
@@ -3232,8 +3233,39 @@ ApplicationWindow {
         }
         onClosed: if (!noteEditor.visible && page < 0) prose.deselect()
 
+        // Keep the whole row clickable, including the space around each dot.
+        component SelectionAction: AbstractButton {
+            id: action
+            Layout.fillHeight: true
+            Layout.fillWidth: true
+            implicitWidth: implicitContentWidth + leftPadding + rightPadding
+            implicitHeight: Math.max(32, implicitContentHeight + topPadding + bottomPadding)
+            horizontalPadding: 12
+            verticalPadding: 4
+            hoverEnabled: true
+            Keys.onReturnPressed: clicked()
+            Keys.onEnterPressed: clicked()
+            HoverHandler { cursorShape: Qt.PointingHandCursor }
+            contentItem: Label {
+                text: action.text
+                textFormat: Text.PlainText
+                font.weight: Font.Medium
+                color: theme.colors.bright_foreground || theme.foreground
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
+            background: Rectangle {
+                radius: Math.min(4, theme.radius)
+                color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b,
+                               action.down ? 0.18 : action.hovered ? 0.10 : 0)
+                border.color: !action.visualFocus ? "transparent"
+                    : win.contrast(theme.accent, win.panel) >= 3 ? theme.accent : theme.foreground
+            }
+        }
+
         contentItem: RowLayout {
-            spacing: 6
+            spacing: 0
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
             // The window's keys stop at an open popup, and the words chosen
@@ -3250,34 +3282,50 @@ ApplicationWindow {
             }
             Repeater {
                 model: backend.canSave ? ["yellow", "green", "blue", "pink"] : []
-                delegate: Rectangle {
+                delegate: SelectionAction {
                     id: swatch
                     required property string modelData
-                    readonly property bool chosen: selectionBar.editing && selectionBar.highlight >= 0 && selectionBar.highlight < backend.highlights.length
-                                                   && backend.highlights[selectionBar.highlight].color === modelData
-                    implicitWidth: 26
-                    implicitHeight: 26
-                    radius: 13
-                    color: win.highlightPaint[modelData]
-                    Accessible.role: Accessible.Button
+                    objectName: "swatch-" + modelData
+                    Layout.fillWidth: false
+                    horizontalPadding: 5
+                    checked: selectionBar.editing && selectionBar.highlight >= 0 && selectionBar.highlight < backend.highlights.length
+                             && backend.highlights[selectionBar.highlight].color === modelData
                     Accessible.name: win.colorName(modelData)
-                    Accessible.checked: chosen
-                    Accessible.onPressAction: { win.highlightSelection(swatch.modelData); selectionBar.close() }
-                    border.width: chosen ? 3 : 1
-                    border.color: chosen ? win.highlightInk(modelData) : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.3)
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: { win.highlightSelection(swatch.modelData); selectionBar.close() }
+                    onClicked: { win.highlightSelection(modelData); selectionBar.close() }
+                    contentItem: Item {
+                        implicitWidth: 20
+                        implicitHeight: 20
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 20
+                            height: 20
+                            radius: 10
+                            color: win.highlightPaint[swatch.modelData]
+                            border.width: theme.light ? 1 : 0
+                            border.color: win.highlightInk(swatch.modelData)
+                            Label {
+                                anchors.centerIn: parent
+                                visible: swatch.checked
+                                text: "✓"
+                                font.pixelSize: 14
+                                font.bold: true
+                                color: theme.light ? theme.foreground : theme.background
+                            }
+                        }
                     }
                 }
             }
-            Rectangle { visible: backend.canSave; implicitWidth: 1; implicitHeight: 24; color: win.edge }
-            Button {
+            Rectangle {
+                visible: backend.canSave
+                Layout.leftMargin: 6
+                Layout.rightMargin: 5
+                implicitWidth: 1
+                implicitHeight: 18
+                color: win.edge
+            }
+            SelectionAction {
                 objectName: "noteButton"
                 text: qsTr("Note")
-                flat: true
-                Material.roundedScale: theme.radius
                 onClicked: {
                     // Capture the passage before closing the bar clears the selection.
                     if (!backend.canSave)
@@ -3288,27 +3336,21 @@ ApplicationWindow {
                     noteEditor.edit(index)
                 }
             }
-            Button {
+            SelectionAction {
                 text: qsTr("Copy")
-                flat: true
-                Material.roundedScale: theme.radius
                 onClicked: {
                     backend.copyText(win.selectedText())
                     win.say(qsTr("Copied"))
                     selectionBar.close()
                 }
             }
-            Button {
+            SelectionAction {
                 text: qsTr("Look up")
-                flat: true
-                Material.roundedScale: theme.radius
                 onClicked: win.lookUpSelection()
             }
-            Button {
+            SelectionAction {
                 visible: backend.canSave && selectionBar.editing
                 text: qsTr("Remove")
-                flat: true
-                Material.roundedScale: theme.radius
                 onClicked: {
                     backend.removeHighlight(selectionBar.highlight)
                     selectionBar.close()

@@ -3355,11 +3355,30 @@ private slots:
         QMetaObject::invokeMethod(window, "showSelectionBar", Q_ARG(QVariant, 0));
         QTRY_VERIFY(bar->property("visible").toBool());
         QVERIFY(bar->property("editing").toBool());
+        // The tick follows the saved color. Choosing another with the keyboard
+        // changes the same highlight and leaves its note alone.
+        auto *yellow = item(window->contentItem(), "swatch-yellow");
+        auto *green = item(window->contentItem(), "swatch-green");
+        QVERIFY(yellow && green);
+        QVERIFY(yellow->property("checked").toBool());
+        QVERIFY(!green->property("checked").toBool());
+        yellow->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QCOMPARE(window->activeFocusItem(), green);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!bar->property("visible").toBool());
+        QCOMPARE(backend.highlights().size(), 1);
+        QCOMPARE(backend.highlights()[0].toMap().value("color").toString(), QString("green"));
+        QCOMPARE(backend.highlights()[0].toMap().value("note").toString(), QString("Who keeps the light."));
+        QMetaObject::invokeMethod(window, "showSelectionBar", Q_ARG(QVariant, 0));
+        QTRY_VERIFY(bar->property("visible").toBool());
+        QVERIFY(green->property("checked").toBool());
         QMetaObject::invokeMethod(bar, "close");
         QTRY_VERIFY(!bar->property("visible").toBool());
         QMetaObject::invokeMethod(window, "showSelectionBar", Q_ARG(QVariant, -1));
         QTRY_VERIFY(bar->property("visible").toBool());
         QVERIFY(!bar->property("editing").toBool());
+        QVERIFY(!green->property("checked").toBool());
         QMetaObject::invokeMethod(bar, "close");
         QTRY_VERIFY(!bar->property("visible").toBool());
         // Words chosen with the mouse bring the bar up, and H highlights them
