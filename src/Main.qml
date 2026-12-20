@@ -1008,29 +1008,48 @@ ApplicationWindow {
 
     // Highlights, in the theme's own colors: full for marks beside them, and
     // laid over the page's color for the words themselves, so text reads on them.
-    function highlightInk(name) {
-        const key = name === "pink" ? "magenta" : name
-        return theme.colors[key] || theme.accent
+    // Some themes give two of the four the same color, or nearly: Retro 82's
+    // blue is its magenta, Matte Black's yellow and magenta are one red. A
+    // mark's color then told it from nothing. The later of such a pair takes
+    // the color of the theme's others that stands furthest from those taken.
+    readonly property var highlightHues: {
+        const spare = ["orange", "cyan", "red", "bright_yellow", "bright_green", "bright_blue", "bright_magenta",
+                       "bright_cyan", "bright_red"]
+        const taken = [], hues = {}
+        // How far a color's paint is from the nearest already taken.
+        const clear = c => {
+            const p = highlightFill(c)
+            return taken.reduce((least, t) => Math.min(least, Math.hypot(p.r - t.r, p.g - t.g, p.b - t.b)), 2)
+        }
+        for (const name of ["yellow", "green", "blue", "pink"]) {
+            let hue = theme.colors[name === "pink" ? "magenta" : name] || theme.accent
+            if (clear(hue) < 0.08) {
+                for (const key of spare) {
+                    const other = theme.colors[key]
+                    if (other && clear(other) > clear(hue) + 0.02)
+                        hue = other
+                }
+            }
+            taken.push(highlightFill(hue))
+            hues[name] = hue
+        }
+        return hues
     }
+    function highlightInk(name) { return highlightHues[name] || theme.accent }
     // On a dark theme a highlight is laid on as a marker pen would: the color
     // itself, with the words over it in the theme's dark ink, lightened only
     // where a theme's color is too dark for that ink to read at 4.5:1. On a
     // light theme, a pale wash of the color under the usual text.
-    readonly property var highlightPaint: {
-        const paint = {}
-        for (const name of ["yellow", "green", "blue", "pink"]) {
-            const c = highlightInk(name)
-            if (theme.light) {
-                paint[name] = Qt.tint(theme.background, Qt.rgba(c.r, c.g, c.b, 0.32))
-                continue
-            }
-            let fill = Qt.rgba(c.r, c.g, c.b, 1)
-            for (let i = 0; i < 12 && contrast(theme.background, fill) < 4.5; ++i)
-                fill = Qt.tint(fill, Qt.rgba(1, 1, 1, 0.15))
-            paint[name] = fill
-        }
-        return paint
+    function highlightFill(c) {
+        if (theme.light)
+            return Qt.tint(theme.background, Qt.rgba(c.r, c.g, c.b, 0.32))
+        let fill = Qt.rgba(c.r, c.g, c.b, 1)
+        for (let i = 0; i < 12 && contrast(theme.background, fill) < 4.5; ++i)
+            fill = Qt.tint(fill, Qt.rgba(1, 1, 1, 0.15))
+        return fill
     }
+    readonly property var highlightPaint: ({ yellow: highlightFill(highlightInk("yellow")), green: highlightFill(highlightInk("green")),
+                                             blue: highlightFill(highlightInk("blue")), pink: highlightFill(highlightInk("pink")) })
     // The words' color over a highlight: none on a light theme, where the
     // theme's text stays.
     readonly property var highlightText: theme.light ? ({}) : ({ yellow: theme.background, green: theme.background,
