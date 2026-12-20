@@ -30,10 +30,34 @@ Flickable {
     property int currentIndex: 0
     // The book held out to look at, or -1.
     property int peeking: -1
+    // Keep the cover out and the room behind it shaded until the reader
+    // takes over, even if Space is released while the spine is being grabbed.
+    property bool takingPreview: false
+    // Following the pointer must not change which book Enter will open.
+    property int pointed: -1
+    // A shelf moving under a still cursor also causes positionChanged.
+    // Follow only movement in the window, so a key keeps its selection.
+    property point lastPointer: Qt.point(-1, -1)
+    function pointAt(index, at) {
+        if (Math.abs(at.x - lastPointer.x) < 0.5 && Math.abs(at.y - lastPointer.y) < 0.5)
+            return
+        lastPointer = at
+        if (win.shelfKeys && !scrolling && !resizingBooks)
+            pointed = index
+    }
+    readonly property bool scrolling: moving || glide.running
+    onScrollingChanged: if (scrolling) pointed = -1
+    onVisibleChanged: if (!visible) { pointed = -1; peeking = -1 }
+    onFaceOutChanged: { pointed = -1; peeking = -1 }
     readonly property int count: model.length
+    onCountChanged: {
+        currentIndex = Math.max(0, Math.min(currentIndex, count - 1))
+        if (pointed >= count) pointed = -1
+        if (peeking >= count) peeking = -1
+    }
     // The book chosen, looked up when wanted: a Repeater says nothing as it fills.
     function currentBook(): Item { return count > 0 ? books.itemAt(Math.min(currentIndex, count - 1)) : null }
-    // Double-clicked: the window opens it.
+    // Clicked: the window opens it.
     signal activated()
     // Ctrl and the wheel, or a pinch: a step nearer (-1) or further (1).
     signal zoomAsked(int by)
@@ -81,7 +105,7 @@ Flickable {
     // How far a book is turned from spine on (0) to cover on (90): as it
     // stands, and when held out.
     readonly property real resting: faceOut ? 70 : 0
-    readonly property real turned: faceOut ? 90 : 52
+    readonly property real turned: faceOut ? 90 : 62
     function shown(w, c, angle) {
         const a = angle * Math.PI / 180
         return w * Math.cos(a) + c * Math.sin(a)
@@ -398,22 +422,29 @@ Flickable {
                  used: Math.max(height, caseTop + used * rowHeight + 6 * unit) }
     }
 
-    // The arrows: along the shelf, or to the book above or below.
+    // Along a shelf, or to the nearest book at the same place on another.
     function move(key, rightToLeft) {
         if (count === 0)
             return
+        pointed = -1
+        peeking = -1
         const slots = layout.slots
         const at = Math.min(currentIndex, count - 1)
-        if (key === Qt.Key_Left || key === Qt.Key_Right) {
+        if (key === Qt.Key_Home || key === Qt.Key_End) {
+            currentIndex = key === Qt.Key_Home ? 0 : count - 1
+        } else if (key === Qt.Key_Left || key === Qt.Key_Right) {
             const forward = (key === Qt.Key_Right) !== rightToLeft
             currentIndex = Math.max(0, Math.min(count - 1, at + (forward ? 1 : -1)))
         } else {
-            const row = slots[at].row + (key === Qt.Key_Down ? 1 : -1)
-            const middle = slots[at].x + slots[at].w / 2
+            const page = key === Qt.Key_PageUp || key === Qt.Key_PageDown
+            const step = page ? Math.max(1, perView - (footCovered ? 1 : 0)) : 1
+            const down = key === Qt.Key_Down || key === Qt.Key_PageDown
+            const row = Math.max(0, Math.min(slots[count - 1].row, slots[at].row + (down ? step : -step)))
+            const middle = slots[at].x + slots[at].span / 2
             let best = -1
             for (let i = 0; i < slots.length; ++i)
-                if (slots[i].row === row && (best < 0 || Math.abs(slots[i].x + slots[i].w / 2 - middle)
-                                                         < Math.abs(slots[best].x + slots[best].w / 2 - middle)))
+                if (slots[i].row === row && (best < 0 || Math.abs(slots[i].x + slots[i].span / 2 - middle)
+                                                         < Math.abs(slots[best].x + slots[best].span / 2 - middle)))
                     best = i
             if (best >= 0)
                 currentIndex = best
@@ -454,7 +485,19 @@ Flickable {
     // shelf's new books come in softly rather than all at once.
     property string arrangement: ""
     property real settled: 1
-    onArrangementChanged: settling.restart()
+    onArrangementChanged: {
+        if (!ready)
+            return
+        // A query can leave only a handful of books on the top board.
+        // Never leave the selection on a now-empty shelf below them.
+        pointed = -1
+        peeking = -1
+        currentIndex = 0
+        glide.stop()
+        contentY = 0
+        if (moves)
+            settling.restart()
+    }
     NumberAnimation {
         id: settling
         target: shelf
@@ -732,6 +775,19 @@ Flickable {
         }
     }
 
+    // Recede behind the jacket being inspected. A single shade keeps the
+    // shadows, lettering and pictures of the other bindings opaque together.
+    Rectangle {
+        z: 2
+        y: shelf.contentY
+        width: shelf.width
+        height: shelf.height
+        color: "black"
+        visible: opacity > 0
+        opacity: shelf.peeking >= 0 || shelf.takingPreview ? 0.36 * shelf.shade : 0
+        Behavior on opacity { enabled: shelf.moves; NumberAnimation { duration: 210; easing.type: Easing.OutCubic } }
+    }
+
     // The books by count, each reading its own entry: the library's list
     // is new whenever a cover or a place is saved, and rebuilding every book
     // then would lose a click pressed across it.
@@ -787,8 +843,9 @@ Flickable {
                 seenRow = place.row
             }
             NumberAnimation { id: hop; target: slot; property: "dy"; to: 0; duration: 240; easing.type: Easing.OutCubic }
-            readonly property bool held: index === shelf.peeking
-            z: held ? 3 : current ? 2 : hover.containsMouse ? 1 : 0
+            readonly property bool held: index === shelf.peeking || (current && shelf.takingPreview)
+            readonly property bool pointed: shelf.pointed === index
+            z: held || angle > shelf.resting ? 3 : current ? 1.5 : pointed ? 1 : 0
             // Gone from the shelf while it's taken down and opened.
             opacity: (current && opening.away ? 0 : 1) * shelf.settled
             // A shelf's last book leans; chosen, held or opened, it stands up
@@ -809,7 +866,7 @@ Flickable {
 
             // How far it's turned: as it stands, or held out to show its cover.
             property real angle: held ? shelf.turned : shelf.resting
-            Behavior on angle { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+            Behavior on angle { enabled: shelf.moves; NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
             // Turned part way, and in view or nearly: its spine and its cover
             // are then each drawn whole and turned as one picture, which
             // books out of sight needn't keep.
@@ -834,12 +891,11 @@ Flickable {
                 id: box
                 // Kept inside the case, at a row's ends.
                 x: Math.max(4 * shelf.unit - slot.x, Math.min(shelf.width - 4 * shelf.unit - slot.x - width, (slot.width - width) / 2))
-                // Held out, chosen, or under the pointer: lifted a little more for
-                // each, the chosen one well up from its row, which is its only mark.
-                // Drawn small, the chosen one is lifted as far as its shelf has room.
-                y: -Math.round(slot.held ? 14 * shelf.unit : slot.current ? Math.min(shelf.headroom - 1, Math.max(12 * shelf.unit, 6))
-                                                                           : hover.containsMouse ? 4 * shelf.unit : 0)
-                Behavior on y { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+                // Lift from the ledge, with just enough clearance under the next board.
+                readonly property real lift: slot.held ? 16 * shelf.unit : slot.current ? Math.max(12 * shelf.unit, 6)
+                                                      : slot.pointed ? 7 * shelf.unit : 0
+                y: -Math.round(Math.min(shelf.headroom - 1, lift))
+                Behavior on y { enabled: shelf.moves; NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
                 width: slot.spineShown + slot.coverShown
                 height: slot.height
 
@@ -1180,7 +1236,14 @@ Flickable {
             MouseArea {
                 id: hover
                 anchors.fill: parent
+                // Keep both the lifted top and the original foot clickable.
+                anchors.topMargin: Math.min(0, box.y)
                 hoverEnabled: true
+                onPositionChanged: mouse => {
+                    if (!pressed)
+                        shelf.pointAt(slot.index, mapToItem(shelf, mouse.x, mouse.y))
+                }
+                onExited: if (shelf.pointed === slot.index) shelf.pointed = -1
                 cursorShape: Qt.PointingHandCursor
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                 pressAndHoldInterval: 300

@@ -2478,7 +2478,8 @@ private slots:
     void windowFadesToANewTheme() {
         QTemporaryDir dir;
         QVERIFY(QDir(dir.path()).mkpath("theme"));
-        QVERIFY(write(dir.path() + "/theme/colors.toml", "background = \"#101010\"\nforeground = \"#e0e0e0\"\n"));
+        QVERIFY(write(dir.path() + "/theme/colors.toml", "background = '#1a1b26'\nforeground = '#a9b1d6'\n"
+                                                       "lighter_background = '#24283b'\nselection = '#292e42'\naccent = '#7aa2f7'\n"));
         Translator translator(dir.path() + "/language");
         Theme theme(dir.path());
         FakePicker picker;
@@ -2502,8 +2503,25 @@ private slots:
         QVERIFY(fade);
         QVERIFY(!fade->isVisible());
 
+        // The reading settings and search results use different surfaces
+        // from the page. Their small text must follow a live theme change.
+        const auto legible = [&] {
+            const auto contrast = [&](const char *ink, QVariant paper) {
+                QVariant ratio;
+                QMetaObject::invokeMethod(window, "contrast", Q_RETURN_ARG(QVariant, ratio),
+                                          Q_ARG(QVariant, window->property(ink)), Q_ARG(QVariant, paper));
+                return ratio.toDouble() >= 4.5;
+            };
+            return contrast("panelMuted", window->property("panel"))
+                && contrast("panelAccent", window->property("panel"))
+                && contrast("selectedAccent", theme.colors().value("selection"))
+                && contrast("accentInk", theme.background());
+        };
+        QVERIFY(legible());
+
         // The old colors are pictured as the new arrive, and fade away.
-        QVERIFY(write(dir.path() + "/theme/colors.toml", "background = \"#f4f0e8\"\nforeground = \"#202020\"\n"));
+        QVERIFY(write(dir.path() + "/theme/colors.toml", "background = '#faf4ed'\nforeground = '#575279'\n"
+                                                       "lighter_background = '#f2e9e1'\nselection = '#dfdad9'\naccent = '#56949f'\n"));
         QTRY_VERIFY(theme.light());
         QVERIFY(window->property("themeSnapshot").toString().startsWith("image://themefade/"));
         QVERIFY(fade->isVisible());
@@ -2511,6 +2529,7 @@ private slots:
         QCOMPARE(fade->property("status").toInt(), 1);    // Image.Ready
         QTRY_VERIFY(fade->opacity() > 0 && fade->opacity() < 0.9);
         QTRY_VERIFY(!fade->isVisible());
+        QVERIFY(legible());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
@@ -3871,6 +3890,72 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
+    // Qt draws only the part of a long chapter that's in view, and began a
+    // short chapter that followed from where that part had started: its page
+    // stood empty. The words are there whichever chapter was left, and
+    // however far into it.
+    void windowDrawsAShortChapterAfterALongOne() {
+        QTemporaryDir dir, files;
+        Translator translator(dir.path() + "/language");
+        Theme theme(dir.path());
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("omaread", backend.createPageProvider());
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        window->resize(900, 600);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        backend.setTransition("none");
+
+        QByteArray book = "# Long\n\n";
+        for (int i = 0; i < 400; ++i)
+            book += "Paragraph " + QByteArray::number(i) + " of a chapter long enough that only a part of it is drawn at once.\n\n";
+        book += "# Short\n\nOnly a few words stand on this page.\n";
+        writeText(files.filePath("two.md"), book);
+        backend.openFile(files.filePath("two.md"));
+        QTRY_VERIFY(backend.isOpen());
+        auto *prose = item(window->contentItem(), "prose");
+        auto *view = item(window->contentItem(), "view");
+        QVERIFY(prose && view);
+        QTRY_VERIFY(prose->property("length").toInt() > 10000);
+
+        // How much of the page is ink: the text's color where its lines stand.
+        const auto ink = [&] {
+            const QImage page = window->grabWindow();
+            const QColor paper = theme.background();
+            const QRectF area = prose->mapRectToScene(prose->boundingRect()).intersected(view->mapRectToScene(view->boundingRect()));
+            const qreal scale = page.devicePixelRatio();
+            int marks = 0;
+            for (int y = int(area.top() * scale); y < int(area.bottom() * scale) && y < page.height(); y += 2)
+                for (int x = int(area.left() * scale); x < int(area.right() * scale) && x < page.width(); x += 2)
+                    if (qAbs(page.pixelColor(x, y).lightness() - paper.lightness()) > 60)
+                        ++marks;
+            return marks;
+        };
+        QTRY_VERIFY(ink() > 200);
+
+        // Deep into the long chapter, and drawn there.
+        QTRY_VERIFY(window->property("pageTops").toList().size() > 12);
+        view->setProperty("contentY", window->property("pageTops").toList().at(12));
+        QVERIFY(view->property("contentY").toDouble() > 3000);
+        QTRY_VERIFY(ink() > 200);
+
+        // Then the short one, as the contents or a note would go to it.
+        backend.goTo(1);
+        QTRY_VERIFY(prose->property("text").toString().contains("Only a few words"));
+        QTRY_COMPARE(view->property("contentY").toDouble(), 0.0);
+        // Looked at once, when its frames have been drawn: asked again and
+        // again, the page would be drawn in the end by the asking.
+        QTest::qWait(300);
+        QVERIFY(ink() > 200);
+    }
+
     // On a shelf, Space held takes a book out from the first moment, and
     // again once a book's been opened and put away: the library has the keys
     // whenever it's shown, not the window.
@@ -3969,10 +4054,33 @@ private slots:
         QVERIFY(shares("three.md"));
         QVERIFY(!shares("one.md"));
 
-        // Opened from the shelf and closed, the book goes back to it, chosen.
+        // Filtering from the end of the shelf must leave a visible selection.
+        // Don't refill the case behind the book while it's flying out of it.
         QTest::keyClick(window, Qt::Key_End);
+        QCOMPARE(bookshelf->property("currentIndex").toInt(), 2);
+        QTest::keyClick(window, Qt::Key_Home);
+        QCOMPARE(bookshelf->property("currentIndex").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_End);
+        QTest::keyClick(window, Qt::Key_Slash);
+        auto *search = item(window->contentItem(), "shelfSearch");
+        QTRY_VERIFY(search->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_T);
+        QTRY_COMPARE(bookshelf->property("count").toInt(), 2);
+        QCOMPARE(bookshelf->property("currentIndex").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Right);
+        QCOMPARE(bookshelf->property("currentIndex").toInt(), 1);
+        const QString chosen = window->property("shelf").toList()[1].toMap().value("path").toString();
+
+        // Opened from the shelf and closed, the book goes back to it, chosen.
         QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(opening->property("running").toBool());
+        QCOMPARE(bookshelf->property("count").toInt(), 2);
+        QCOMPARE(opening->property("book").toMap().value("path").toString(), chosen);
         QTRY_VERIFY(backend.isOpen());
+        QCOMPARE(backend.property("path").toString(), chosen);
+        QTRY_COMPARE(bookshelf->property("count").toInt(), 3);
+        QVERIFY(search->property("text").toString().isEmpty());
         QTRY_VERIFY(!opening->property("running").toBool());
         const QString path = backend.property("path").toString();
         QTest::keyClick(window, Qt::Key_Escape);
@@ -3984,13 +4092,20 @@ private slots:
         QCOMPARE(shelf.value(at).toMap().value("path").toString(), path);
         QTRY_VERIFY(window->property("browsing").toBool());
 
-        // Esc while it's still opening isn't lost: open, it goes back.
+        // Open a book directly from its preview. Letting go of Space
+        // during the handoff mustn't drop it back on the shelf.
+        QTest::keyPress(window, Qt::Key_Space);
+        QCOMPARE(bookshelf->property("peeking").toInt(), at);
         QTest::keyClick(window, Qt::Key_Return);
+        QTest::keyRelease(window, Qt::Key_Space);
         // Off once its spine is pictured, a frame or so.
         QTRY_VERIFY(opening->property("running").toBool());
+        QVERIFY(bookshelf->property("takingPreview").toBool());
+        // Esc while it's still opening isn't lost: open, it goes back.
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(opening->property("closing").toBool());
         QTRY_VERIFY(!opening->property("running").toBool());
+        QVERIFY(!bookshelf->property("takingPreview").toBool());
         QVERIFY(!backend.isOpen());
 
         // From the covers and the list, the book is carried as from the
@@ -4512,15 +4627,47 @@ private slots:
             return slot ? slot->mapToScene(QPointF(slot->width() / 2, slot->height() / 2)).toPoint() : QPoint();
         };
 
+        // A pointer lifts the spine without bringing up the keyboard caption.
+        const QPoint third = centre(2);
+        auto *caption = item(window->contentItem(), "shelfCaption");
+        QVERIFY(caption);
+        QTest::mouseMove(window, third);
+        QTRY_COMPARE(bookshelf->property("pointed").toInt(), 2);
+        QVERIFY(!caption->isVisible());
+        QCOMPARE(bookshelf->property("currentIndex").toInt(), 0);
+        QTest::mouseMove(window, QPoint(window->width() - 4, 6));
+        QTRY_VERIFY(!caption->isVisible());
+
         // Held, a book comes out to be looked at, chosen, and goes back when
         // let go, unopened.
-        const QPoint third = centre(2);
         QTest::mousePress(window, Qt::LeftButton, {}, third);
         QTRY_COMPARE(bookshelf->property("peeking").toInt(), 2);
+        QVERIFY(!caption->isVisible());
         QCOMPARE(bookshelf->property("currentIndex").toInt(), 2);
         QTest::mouseRelease(window, Qt::LeftButton, {}, third);
         QTRY_COMPARE(bookshelf->property("peeking").toInt(), -1);
         QVERIFY(!backend.isOpen());
+
+        // Scrolling past a still pointer shouldn't take the name away
+        // from the book chosen by keyboard.
+        QTest::mouseMove(window, third + QPoint(1, 0));
+        QTRY_COMPARE(bookshelf->property("pointed").toInt(), 2);
+        QTest::keyClick(window, Qt::Key_End);
+        QTRY_COMPARE(bookshelf->property("currentIndex").toInt(), 119);
+        QTRY_VERIFY(bookshelf->property("contentY").toDouble() > 0);
+        QTRY_VERIFY(caption->isVisible());
+        QCOMPARE(caption->property("text").toString(), "Book 119");
+        auto *panel = caption->parentItem();
+        const QPointF foot = panel->mapToScene(QPointF(panel->width() / 2, panel->height()));
+        QVERIFY(qAbs(foot.x() - window->width() / 2.0) <= 1);
+        QCOMPARE(foot.y(), window->height() - 12.0);
+        QTest::keyClick(window, Qt::Key_PageUp);
+        QVERIFY(bookshelf->property("currentIndex").toInt() < 119);
+        QTest::keyClick(window, Qt::Key_Home);
+        QTRY_COMPARE(bookshelf->property("currentIndex").toInt(), 0);
+        QTRY_COMPARE(bookshelf->property("contentY").toDouble(), 0.0);
+        QTRY_VERIFY(caption->isVisible());
+        QCOMPARE(caption->property("text").toString(), "Book 000");
 
         // The wheel moves a shelf a notch, and back.
         const QPointF middle(window->width() / 2.0, window->height() / 2.0);
@@ -5212,6 +5359,7 @@ private slots:
         QCOMPARE(bookshelf->property("peeking").toInt(), -1);
         QTest::keyPress(window, Qt::Key_Space);
         QCOMPARE(bookshelf->property("peeking").toInt(), 0);
+        QVERIFY(!caption->isVisible());
         QTest::keyRelease(window, Qt::Key_Space);
         QCOMPARE(bookshelf->property("peeking").toInt(), -1);
         auto *opening = item(window->contentItem(), "opening");

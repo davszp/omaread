@@ -25,16 +25,33 @@ ApplicationWindow {
     // Quieter text, for labels and the footer: the text color toward the
     // page's, but never so far that it reads below 4.5:1 against it, the
     // contrast WCAG asks of text. Some themes' text needs most of its strength.
-    readonly property color muted: {
-        const fg = theme.foreground, bg = theme.background
+    function quietInk(bg) {
+        const fg = theme.foreground
         for (let strength = 0.6; strength < 1; strength += 0.05) {
             const c = Qt.rgba(fg.r * strength + bg.r * (1 - strength), fg.g * strength + bg.g * (1 - strength),
                               fg.b * strength + bg.b * (1 - strength), 1)
             if (contrast(c, bg) >= 4.5)
                 return c
         }
-        return fg
+        return contrast(fg, bg) >= 4.5 ? fg : luminance(bg) > 0.179 ? "black" : "white"
     }
+    readonly property color muted: quietInk(theme.background)
+    readonly property color panelMuted: quietInk(panel)
+    // An accent chosen for a filled button may be too pale for small type.
+    // Keep its hue and move it just far enough from the surface it is on.
+    function accentOn(bg) {
+        const ink = theme.accent
+        const end = luminance(bg) > 0.179 ? 0 : 1
+        for (let i = 0; i < 20; ++i) {
+            const c = Qt.tint(ink, Qt.rgba(end, end, end, i / 20))
+            if (contrast(c, bg) >= 4.5)
+                return c
+        }
+        return Qt.rgba(end, end, end, 1)
+    }
+    readonly property color accentInk: accentOn(theme.background)
+    readonly property color panelAccent: accentOn(panel)
+    readonly property color selectedAccent: accentOn(theme.colors.selection)
     // The selected row has its own background. Some palettes use a
     // selection color almost as light as their text.
     readonly property color selectionInk: contrast(theme.foreground, theme.colors.selection) >= 4.5
@@ -145,6 +162,10 @@ ApplicationWindow {
     property bool drawn: false
     onFrameSwapped: {
         if (!drawn) { drawn = true; settleTimer.start() }
+        if (proseFrames > 0) {
+            proseFrames -= 1
+            proseAgain = !proseAgain
+        }
         // A turn waits two frames, so the picture of the page it leaves is
         // taken before the page changes.
         if (pendingTurn && ++pendingTurn.frames >= 2)
@@ -155,6 +176,16 @@ ApplicationWindow {
     onWidthChanged: if (drawn) settled = true
     onHeightChanged: if (drawn) settled = true
     Timer { id: settleTimer; interval: 150; onTriggered: win.settled = true }
+
+    // Qt draws only the part of a long chapter that is in view, and when
+    // the text changes it starts again from where that part began. A short
+    // chapter arrived at from deep in a long one is then drawn from there on:
+    // its page stands empty, or without its first lines, until something
+    // asks for the text again. So each of the two frames after new text asks,
+    // by a selection color no eye can tell from the other. Two, as the first
+    // to be swapped may have been drawn before the text changed.
+    property int proseFrames: 0
+    property bool proseAgain: false
 
     // How pages are drawn: fitted whole into the window, or across its width,
     // and then scaled by zoom.
@@ -594,16 +625,19 @@ ApplicationWindow {
             leaveOverview()
             return
         }
-        bookshelf.peeking = -1
-        shelfSearch.text = ""
-        searchOpen = false
+        bookshelf.pointed = -1
+        captionTimer.stop()
+        // Keep the filtered books in place until the reader has the window.
+        // Clearing here would take the spine picture from an unrelated book.
         const shown = shelfView === bookshelf ? bookshelf.currentBook() : shelfView.currentItem
         if (shown && backend.transition !== "none" && book.exists) {
             const from = shown.coverPlace(opening)
+            bookshelf.takingPreview = bookshelf.peeking >= 0
             opening.start(book, from.rect, from.angle, from.spine, from.spineRatio)
         } else {
             backend.openFile(book.path)
         }
+        bookshelf.peeking = -1
     }
     // Arrows move through the covers as they're laid out, in any direction.
     // Home, End and the page keys in a pane's list: first, last, or a pane
@@ -1020,11 +1054,11 @@ ApplicationWindow {
             selectionBar.start = prose.selectionStart
             selectionBar.end = prose.selectionEnd
         }
-        const r = prose.positionToRectangle(selectionBar.start)
+        const r = textAnchor(selectionBar.start, selectionBar.end, false)
         const at = prose.mapToItem(Overlay.overlay, r.x, r.y)
         selectionBar.anchorY = at.y
         selectionBar.anchorBelow = at.y + win.readingSize * 2
-        selectionBar.anchorX = prose.mapToItem(Overlay.overlay, prose.width / 2, 0).x
+        selectionBar.anchorX = at.x
         selectionBar.open()
     }
     // On a PDF's page: an area dragged across, or a highlight clicked.
@@ -1049,13 +1083,16 @@ ApplicationWindow {
         }
         return prose.selectedText
     }
-    // Where a highlight ends in the text: just after its last letter, on
-    // that letter's line, where its note's card points.
-    function highlightEnd(h) {
-        const last = prose.positionToRectangle(Math.max(h.start, h.end - 1))
-        const end = prose.positionToRectangle(h.end)
-        return end.y === last.y ? Qt.rect(end.x, last.y, 1, last.height)
-                                : Qt.rect(last.x + last.height * 0.45, last.y, 1, last.height)
+    // Keep a short selection's tools and note centred over the words. Across
+    // lines the toolbar stays at the first line, and the note at the last.
+    function textAnchor(start, end, forNote) {
+        const first = prose.positionToRectangle(start)
+        const last = prose.positionToRectangle(Math.max(start, end - 1))
+        const after = prose.positionToRectangle(end)
+        const x = after.y === last.y ? after.x : last.x + last.height * 0.45
+        if (first.y === last.y)
+            return Qt.rect((first.x + x) / 2, first.y, 1, first.height)
+        return forNote ? Qt.rect(x, last.y, 1, last.height) : Qt.rect(prose.width / 2, first.y, 1, first.height)
     }
     // The highlight with a note under the pointer, which the note's card
     // shows while the pointer rests there; -1 for none.
@@ -1239,8 +1276,11 @@ ApplicationWindow {
         function onBookChanged() {
             win.restoring = true; win.zoom = 1; win.finding = false; win.screenStarted = Date.now(); Qt.callLater(win.restore)
             // A book opened some other way goes back to its shelf up close.
-            if (backend.open)
+            if (backend.open) {
                 win.overview = false
+                shelfSearch.text = ""
+                win.searchOpen = false
+            }
             // A note's card and the bar over words chosen belong to the book
             // that was open: another, opened from a terminal, isn't theirs.
             note.close()
@@ -1256,6 +1296,7 @@ ApplicationWindow {
         // The end of the book: said once, as the library marks it finished.
         function onBookFinished() { win.say(qsTr("Finished: %1").arg(backend.title)) }
         function onTextAboutToChange() { win.restoring = true; Qt.callLater(win.restore) }
+        function onTextChanged() { win.proseFrames = 2 }
         function onTargetChanged() { Qt.callLater(win.showTarget) }
         function onHitChanged() { Qt.callLater(win.showHit) }
         function onPasswordChanged() { if (backend.passwordFor !== "") passwordDialog.open() }
@@ -1370,6 +1411,10 @@ ApplicationWindow {
     Shortcut { sequence: "Up"; enabled: win.shelfKeys; onActivated: win.moveShelf(Qt.Key_Up) }
     Shortcut { sequence: "Left"; enabled: win.shelfKeys; onActivated: win.moveShelf(Qt.Key_Left) }
     Shortcut { sequence: "Right"; enabled: win.shelfKeys; onActivated: win.moveShelf(Qt.Key_Right) }
+    Shortcut { sequence: "Home"; enabled: win.shelfKeys && bookshelf.visible; onActivated: win.moveShelf(Qt.Key_Home) }
+    Shortcut { sequence: "End"; enabled: win.shelfKeys && bookshelf.visible; onActivated: win.moveShelf(Qt.Key_End) }
+    Shortcut { sequence: "PgUp"; enabled: win.shelfKeys && bookshelf.visible; onActivated: win.moveShelf(Qt.Key_PageUp) }
+    Shortcut { sequence: "PgDown"; enabled: win.shelfKeys && bookshelf.visible; onActivated: win.moveShelf(Qt.Key_PageDown) }
     Shortcut { sequences: ["Return", "Enter"]; enabled: win.shelfKeys && win.shelf.length > 0; onActivated: win.openShelf() }
     Shortcut { sequence: "Delete"; enabled: win.shelfKeys && win.shelf.length > 0; onActivated: win.forget(win.shelfBook()) }
     Shortcut {
@@ -1412,7 +1457,7 @@ ApplicationWindow {
         // letting go puts it back. Here, as every key comes up through this,
         // wherever the focus was left.
         Keys.onPressed: event => {
-            if (event.key === Qt.Key_Space && win.shelfView === bookshelf && win.shelfKeys) {
+            if (event.key === Qt.Key_Space && win.shelfView === bookshelf && win.shelfKeys && bookshelf.count > 0) {
                 if (!event.isAutoRepeat)
                     bookshelf.peeking = bookshelf.currentIndex
                 event.accepted = true
@@ -1749,6 +1794,8 @@ ApplicationWindow {
                             arrangement: backend.libraryFilter + "|" + win.shownTypes.join(",") + "|" + backend.librarySort + "|" + shelfSearch.text.trim()
                             footCovered: shelfFindBar.visible
                             model: win.shelf
+                            onPeekingChanged: if (peeking >= 0) captionTimer.stop()
+                            onArrangementChanged: captionTimer.stop()
                             onActivated: win.openShelf()
                             onMenuAsked: (index, x, y) => win.askMenu(index, bookshelf, x, y)
                         }
@@ -2056,7 +2103,7 @@ ApplicationWindow {
                                 objectName: "shelfFindStatus"
                                 visible: text !== ""
                                 Layout.minimumWidth: implicitWidth
-                                color: win.muted
+                                color: win.panelMuted
                                 font.family: win.mono
                                 font.pixelSize: win.figureSize
                                 text: shelfSearch.text.trim() === "" ? ""
@@ -2089,7 +2136,7 @@ ApplicationWindow {
                                         text: chip.chosen && chip.modelData.key !== "all"
                                               ? chip.modelData.label + "  " + win.number(win.countIn(chip.modelData.key))
                                               : chip.modelData.label
-                                        color: chip.chosen || chipArea.containsMouse ? theme.foreground : win.muted
+                                        color: chip.chosen || chipArea.containsMouse ? theme.foreground : win.panelMuted
                                     }
                                     Rectangle {
                                         anchors.left: chipLabel.left
@@ -2133,14 +2180,14 @@ ApplicationWindow {
                                     anchors.verticalCenter: parent.verticalCenter
                                     // And the types shown, when some are hidden: the menu holds both.
                                     text: win.sortName(backend.librarySort) + (win.typesHidden ? "  ·  " + win.typesName : "")
-                                    color: sortArea.containsMouse || sortMenu.visible ? theme.foreground : win.muted
+                                    color: sortArea.containsMouse || sortMenu.visible ? theme.foreground : win.panelMuted
                                 }
                                 // A chevron, pointing at the menu above.
                                 Canvas {
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: 9
                                     height: 5
-                                    readonly property color ink: win.muted
+                                    readonly property color ink: win.panelMuted
                                     onInkChanged: requestPaint()
                                     onPaint: {
                                         const g = getContext("2d")
@@ -2305,7 +2352,11 @@ ApplicationWindow {
                                 const at = win.pageIndexAt(view.contentY)
                                 if (at + 1 >= win.pageTops.length)
                                     return prose.margin
-                                return Math.max(0, view.height - (prose.y + win.pageTops[at + 1] - view.contentY))
+                                // From a point above the next page's first line: a highlight
+                                // that runs on to it is painted a hair above the line's own top,
+                                // and showed as a thin rule under this page's last line. The
+                                // lines' spacing leaves that point clear of this page's words.
+                                return Math.max(0, view.height - (prose.y + win.pageTops[at + 1] - view.contentY) + 1)
                             }
                         }
 
@@ -2500,7 +2551,7 @@ ApplicationWindow {
                                 // nearest. The sans is the desktop's own.
                                 font.family: backend.typeface === "serif" ? "Noto Serif" : "Noto Sans"
                                 color: theme.foreground
-                                selectionColor: theme.accent
+                                selectionColor: win.proseAgain ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.996) : theme.accent
                                 selectedTextColor: theme.accentForeground
                                 readonly property real paragraphGap: Math.round(win.readingSize * 0.75)
                                 function typeset() { backend.typeset(textDocument, win.lineHeight, paragraphGap, backend.justify) }
@@ -2772,6 +2823,11 @@ ApplicationWindow {
                 // A card over the page, as wide as a comfortable line, the
                 // words around each match set in the book's own typeface.
                 Rectangle {
+                    anchors.fill: parent
+                    visible: findResults.visible
+                    color: Qt.rgba(0, 0, 0, theme.light ? 0.12 : 0.28)
+                }
+                Rectangle {
                     id: findResults
                     objectName: "findResults"
                     anchors.horizontalCenter: parent.horizontalCenter
@@ -2805,12 +2861,24 @@ ApplicationWindow {
                             width: ListView.view.width
                             height: hitRows.rowHeight
                             radius: Math.min(4, theme.radius)
-                            color: ListView.isCurrentItem ? theme.colors.selection : "transparent"
+                            readonly property bool chosen: ListView.isCurrentItem
+                            color: chosen ? theme.colors.selection : "transparent"
                             Accessible.role: Accessible.ListItem
+                            Accessible.selected: chosen
                             Accessible.name: hitRow.modelData.context
                             Accessible.onPressAction: backend.chooseHit(hitRow.index)
                             function escaped(text) { return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") }
 
+                            Rectangle {
+                                visible: hitRow.chosen
+                                anchors.left: parent.left
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                anchors.topMargin: 8
+                                anchors.bottomMargin: 8
+                                width: 3
+                                color: win.selectedAccent
+                            }
                             ColumnLayout {
                                 anchors.fill: parent
                                 anchors.leftMargin: 14
@@ -2822,7 +2890,7 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignLeft
                                     text: backend.paged ? qsTr("Page %1").arg(win.number(hitRow.modelData.section + 1)) : hitRow.modelData.chapter
-                                    color: win.muted
+                                    color: hitRow.chosen ? win.selectionInk : win.panelMuted
                                     font.pixelSize: Math.round(win.uiSize * 6 / 7)
                                     elide: Text.ElideRight
                                 }
@@ -2832,6 +2900,7 @@ ApplicationWindow {
                                     Layout.fillHeight: true
                                     visible: hitRow.modelData.context !== ""
                                     textFormat: Text.StyledText
+                                    color: hitRow.chosen ? win.selectionInk : theme.foreground
                                     font.family: prose.font.family
                                     font.pixelSize: Math.round(win.uiSize * 1.1)
                                     lineHeight: 1.1
@@ -2840,7 +2909,8 @@ ApplicationWindow {
                                     verticalAlignment: Text.AlignTop
                                     text: {
                                         const c = hitRow.modelData.context, at = hitRow.modelData.at, n = hitRow.modelData.length
-                                        return hitRow.escaped(c.slice(0, at)) + "<b><font color=\"" + theme.accent + "\">"
+                                        const ink = hitRow.chosen ? win.selectedAccent : win.panelAccent
+                                        return hitRow.escaped(c.slice(0, at)) + "<b><font color=\"" + ink + "\">"
                                                + hitRow.escaped(c.slice(at, at + n)) + "</font></b>" + hitRow.escaped(c.slice(at + n))
                                     }
                                     elide: Text.ElideRight
@@ -2848,6 +2918,7 @@ ApplicationWindow {
                             }
                             MouseArea {
                                 anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
                                 onClicked: backend.chooseHit(hitRow.index)
                             }
                         }
@@ -2903,7 +2974,7 @@ ApplicationWindow {
                             id: findStatus
                             objectName: "findStatus"
                             Layout.fillWidth: true
-                            color: win.muted
+                            color: win.panelMuted
                             font.family: win.mono
                             font.pixelSize: win.figureSize
                             elide: Text.ElideRight
@@ -2920,7 +2991,7 @@ ApplicationWindow {
                                      && findRow.width >= 280 + findStatus.implicitWidth + implicitWidth + 2 * findRow.spacing
                             text: qsTr("↑ Previous   ·   ↓ Next   ·   Esc Close")
                             font.pixelSize: win.figureSize
-                            color: win.muted
+                            color: win.panelMuted
                         }
                     }
                 }
@@ -3028,7 +3099,7 @@ ApplicationWindow {
                         // the window's own line, never over the text.
                         readonly property string place: win.whereText()
                         text: win.toast !== "" ? win.toast : place
-                        color: win.toast !== "" ? theme.accent : whereArea.containsMouse ? theme.foreground : win.muted
+                        color: win.toast !== "" ? win.accentInk : whereArea.containsMouse ? theme.foreground : win.muted
                         font.family: win.mono
                         font.pixelSize: win.figureSize
                         elide: Text.ElideRight
@@ -3094,6 +3165,7 @@ ApplicationWindow {
             id: opening
             objectName: "opening"
             onBackAsked: win.closeBook()
+            onRunningChanged: if (!running) bookshelf.takingPreview = false
             anchors.fill: parent
             reader: readerPane
             column: backend.paged ? 0 : prose.width + 64
@@ -3158,7 +3230,7 @@ ApplicationWindow {
                 id: toastRow
                 Label {
                     text: win.toast
-                    color: win.undo ? theme.foreground : theme.accent
+                    color: win.undo ? theme.foreground : win.accentInk
                     leftPadding: 12
                     rightPadding: 12
                     topPadding: 6
@@ -3414,7 +3486,7 @@ ApplicationWindow {
             else if (!peek)
                 keep()
         }
-        // The note written on a highlight, at the mark where the highlight ends.
+        // The note written on a highlight, pointing to the passage.
         function showHighlight(index, peeking) {
             const h = backend.highlights[index]
             if (!h || h.note === "")
@@ -3423,9 +3495,9 @@ ApplicationWindow {
             link = ""
             highlight = index
             peek = peeking === true
-            const r = win.highlightEnd(h)
+            const r = win.textAnchor(h.start, h.end, true)
             const top = prose.mapToItem(Overlay.overlay, r.x, r.y)
-            anchorX = top.x + 3
+            anchorX = top.x
             anchorTop = top.y
             anchorBottom = top.y + r.height
             if (!visible)
@@ -3556,7 +3628,7 @@ ApplicationWindow {
                     objectName: "goToNote"
                     Layout.alignment: Qt.AlignRight
                     text: note.highlight >= 0 ? qsTr("Edit") : qsTr("Go to note")
-                    color: goToNoteArea.containsMouse ? theme.foreground : theme.accent
+                    color: goToNoteArea.containsMouse ? theme.foreground : win.panelAccent
                     font.pixelSize: Math.round(win.uiSize * 6 / 7)
                     font.underline: goToNoteArea.containsMouse
                     MouseArea {

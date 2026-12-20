@@ -98,6 +98,16 @@ Popup {
                     color: settings.row === index ? Qt.rgba(theme.colors.selection.r, theme.colors.selection.g,
                                                               theme.colors.selection.b, 0.5) : "transparent"
 
+                    // A selected option in every row still leaves one row
+                    // controlled by the keyboard. Mark that row at the edge.
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 3
+                        height: Math.round(win.uiSize * 1.6)
+                        color: win.panelAccent
+                        visible: settings.row === settingRow.index
+                    }
                     RowLayout {
                         anchors.fill: parent
                         anchors.leftMargin: 12
@@ -107,7 +117,8 @@ Popup {
                         Label {
                             Layout.fillWidth: true
                             text: settingRow.modelData.label
-                            color: settings.row === settingRow.index ? theme.foreground : win.muted
+                            color: settings.row === settingRow.index ? theme.foreground : win.panelMuted
+                            font.weight: settings.row === settingRow.index ? Font.DemiBold : Font.Normal
                             elide: Text.ElideRight
                         }
                         Repeater {
@@ -154,7 +165,7 @@ Popup {
                 Layout.topMargin: 6
                 horizontalAlignment: Text.AlignHCenter
                 text: qsTr("↑ ↓ to choose  ·  ← → to change  ·  S to close")
-                color: win.muted
+                color: win.panelMuted
                 font.pixelSize: Math.round(win.uiSize * 6 / 7)
             }
         }

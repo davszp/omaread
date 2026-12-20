@@ -125,7 +125,7 @@ Popup {
                         text: markChip.modelData.label
                         font.pixelSize: Math.round(win.uiSize * 6 / 7)
                         font.weight: markChip.chosen ? Font.DemiBold : Font.Normal
-                        color: markChip.chosen ? theme.accent : chipPointer.hovered ? theme.foreground : win.muted
+                        color: markChip.chosen ? win.accentInk : chipPointer.hovered ? theme.foreground : win.muted
                     }
                     Rectangle {
                         anchors.horizontalCenter: parent.horizontalCenter
@@ -185,12 +185,14 @@ Popup {
                 required property int index
                 required property var modelData
                 readonly property bool bookmark: modelData.kind === "bookmark"
+                readonly property bool lit: (ListView.isCurrentItem && noteList.activeFocus) || notePointer.hovered
+                readonly property color secondary: lit ? win.selectionInk : win.muted
                 width: ListView.view.width
                 height: highlightColumn.implicitHeight + 16
                 radius: Math.min(4, theme.radius)
-                color: (ListView.isCurrentItem && noteList.activeFocus) || notePointer.hovered
-                       ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.07) : "transparent"
+                color: lit ? theme.colors.selection : "transparent"
                 Accessible.role: Accessible.ListItem
+                Accessible.selected: ListView.isCurrentItem
                 Accessible.name: (noteRow.bookmark ? qsTr("Bookmark: %1").arg(noteRow.modelData.text) : noteRow.modelData.text)
                                  + (noteRow.modelData.note ? ". " + qsTr("Note: %1").arg(noteRow.modelData.note) : "")
                 Accessible.onPressAction: notebook.choose(noteRow.index)
@@ -214,10 +216,12 @@ Popup {
                     anchors.topMargin: 9
                     width: 8
                     height: 13
+                    readonly property color ink: noteRow.lit ? win.selectedAccent : win.accentInk
+                    onInkChanged: requestPaint()
                     onPaint: {
                         const g = getContext("2d")
                         g.reset()
-                        g.fillStyle = theme.accent
+                        g.fillStyle = ink
                         g.beginPath()
                         g.moveTo(0, 0)
                         g.lineTo(width, 0)
@@ -240,7 +244,7 @@ Popup {
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignLeft
                         text: noteRow.modelData.chapter
-                        color: win.muted
+                        color: noteRow.secondary
                         font.pixelSize: Math.round(win.uiSize * 6 / 7)
                         elide: Text.ElideRight
                         // A PDF's bookmark is its page's name already.
@@ -253,7 +257,7 @@ Popup {
                         visible: text !== ""
                         font.family: notebook.typeface
                         // A bookmark's page begins with these words; a highlight is them.
-                        color: noteRow.bookmark ? win.muted : theme.foreground
+                        color: noteRow.bookmark || noteRow.lit ? noteRow.secondary : theme.foreground
                         wrapMode: Text.Wrap
                         maximumLineCount: noteRow.bookmark ? 2 : 3
                         elide: Text.ElideRight
@@ -263,7 +267,7 @@ Popup {
                         horizontalAlignment: Text.AlignLeft
                         visible: noteRow.modelData.note !== ""
                         text: noteRow.modelData.note
-                        color: win.muted
+                        color: noteRow.secondary
                         font.italic: true
                         wrapMode: Text.Wrap
                         maximumLineCount: 4

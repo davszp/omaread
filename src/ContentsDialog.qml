@@ -230,11 +230,15 @@ Popup {
                                                 || (folded && contents.readingIn.indexOf(modelData) >= 0)
                 readonly property bool read: modelData < backend.tocIndex && !heading && !reading
                 readonly property string page: heading ? "" : contents.pageOf(modelData)
-                readonly property color ink: reading ? theme.accent
-                                             : read || entry.front ? win.muted : theme.foreground
+                readonly property bool chosen: ListView.isCurrentItem && chapters.activeFocus
+                readonly property bool lit: chosen || pointer.hovered
+                readonly property color secondary: lit ? win.selectionInk : win.muted
+                readonly property color ink: reading ? (lit ? win.selectedAccent : win.accentInk)
+                                             : lit ? win.selectionInk : read || entry.front ? win.muted : theme.foreground
                 width: ListView.view.width
                 height: Math.round(contents.size * (heading ? (inner || index === 0 ? 2.1 : 2.9) : 1.95))
                 Accessible.role: Accessible.ListItem
+                Accessible.selected: ListView.isCurrentItem
                 Accessible.name: (entry.title || "")
                                  + (entry.opening ? ": " + entry.opening : "")
                                  + (folded ? ", " + qsTr("%Ln chapters", "", entry.chapters) : "")
@@ -244,11 +248,18 @@ Popup {
                 Rectangle {
                     anchors.fill: parent
                     anchors.topMargin: line.heading && !line.inner && line.index > 0 ? Math.round(contents.size * 0.8) : 0
-                    anchors.leftMargin: -6
-                    anchors.rightMargin: -6
                     radius: Math.min(4, theme.radius)
-                    color: (line.ListView.isCurrentItem && chapters.activeFocus) || pointer.hovered
-                           ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.07) : "transparent"
+                    color: line.lit ? theme.colors.selection : "transparent"
+                    // The accent title marks the chapter being read. The
+                    // margin marks the chapter Enter will open.
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 3
+                        height: contents.size
+                        visible: line.chosen
+                        color: win.selectedAccent
+                    }
                 }
                 // An open part's heading.
                 Label {
@@ -264,12 +275,14 @@ Popup {
                     font.capitalization: line.inner ? Font.MixedCase : Font.SmallCaps
                     font.letterSpacing: line.inner ? 0 : 1.2
                     font.italic: line.inner
-                    color: line.reading ? theme.accent : win.muted
+                    color: line.reading ? line.ink : line.secondary
                     elide: Text.ElideRight
                 }
                 RowLayout {
                     visible: !line.heading
                     anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
                     spacing: 6
                     // A chapter's number, in a column of its own, before
                     // what it begins with.
@@ -298,8 +311,6 @@ Popup {
                         font.italic: opening || line.entry.front === true
                         font.weight: line.reading ? Font.DemiBold : Font.Normal
                         color: line.ink
-                        // Read, it steps back further than the page numbers.
-                        opacity: line.read && !line.reading ? 0.7 : 1
                         elide: Text.ElideRight
                     }
                     Label {
@@ -308,7 +319,7 @@ Popup {
                         text: "· " + qsTr("%Ln chapters", "", line.entry.chapters || 0)
                         font.family: contents.typeface
                         font.pixelSize: Math.round(contents.size * 0.85)
-                        color: win.muted
+                        color: line.secondary
                     }
                     // Leaders, dotted, to the page.
                     Item {
@@ -342,7 +353,7 @@ Popup {
                         font.family: contents.typeface
                         font.pixelSize: Math.round(contents.size * 0.92)
                         font.features: { "onum": 1 }
-                        color: line.reading ? theme.accent : win.muted
+                        color: line.reading ? line.ink : line.secondary
                     }
                     Label {
                         visible: line.folded
@@ -350,7 +361,7 @@ Popup {
                         text: win.rightToLeft ? "‹" : "›"
                         font.family: contents.typeface
                         font.pixelSize: Math.round(contents.size * 0.95)
-                        color: win.muted
+                        color: line.secondary
                     }
                 }
                 HoverHandler {

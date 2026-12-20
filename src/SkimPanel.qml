@@ -95,7 +95,7 @@ Popup {
             }
             Label {
                 objectName: "skimPage"
-                color: win.muted
+                color: win.panelMuted
                 font.family: win.mono
                 font.pixelSize: win.figureSize
                 text: skim.counted || backend.paged ? qsTr("Page %1 of %2").arg(win.number(skim.page)).arg(win.number(skim.pages))
@@ -148,7 +148,7 @@ Popup {
                     anchors.verticalCenter: parent.verticalCenter
                     width: 1
                     height: 10
-                    color: win.muted
+                    color: win.panelMuted
                 }
             }
             Rectangle {
@@ -157,7 +157,7 @@ Popup {
                 width: 8
                 height: 8
                 radius: 4
-                color: win.muted
+                color: win.panelMuted
             }
             Rectangle {
                 x: Math.round(track.xOf(skim.page)) - width / 2
@@ -209,7 +209,7 @@ Popup {
             Label {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignRight
-                color: win.muted
+                color: win.panelMuted
                 font.pixelSize: Math.round(win.uiSize * 6 / 7)
                 wrapMode: Text.Wrap
                 text: qsTr("← → a page  ·  Shift+← → a chapter  ·  Enter to go  ·  Esc to stay")

@@ -50,6 +50,8 @@ Popup {
             { keys: "O", action: qsTr("Open a book or document") },
             { keys: "Space", action: qsTr("Hold to preview a book on the shelf") },
             { keys: "Enter  Delete", action: qsTr("Open or forget a book in the library") },
+            { keys: "Home  End", action: qsTr("Shelf: the first or last book") },
+            { keys: "PgUp  PgDn", action: qsTr("Shelf: a screen of shelves up or down") },
             { keys: "Ctrl+Z", action: qsTr("Put back the book just forgotten") },
             { keys: "/", action: qsTr("Search titles and authors") },
             { keys: "V", action: qsTr("Switch between shelves, grid and list") },

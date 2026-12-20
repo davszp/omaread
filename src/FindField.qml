@@ -22,7 +22,7 @@ TextField {
         anchors.verticalCenter: parent.verticalCenter
         width: Math.round(win.uiSize * 0.95)
         height: width
-        readonly property color ink: win.muted
+        readonly property color ink: win.panelMuted
         onInkChanged: requestPaint()
         onPaint: {
             const g = getContext("2d")
@@ -48,7 +48,7 @@ TextField {
         horizontalAlignment: Text.AlignLeft
         visible: field.text === "" && field.preeditText === ""
         text: field.placeholder
-        color: win.muted
+        color: win.panelMuted
         elide: Text.ElideRight
     }
 }
