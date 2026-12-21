@@ -2838,9 +2838,14 @@ private slots:
         auto *finder = item(window->contentItem(), "findField");
         QTest::keyClick(window, Qt::Key_Slash);
         QTRY_VERIFY(finder->hasActiveFocus());
+        // The bar says nothing beside the words until they have been searched for.
+        auto *findStatus = item(window->contentItem(), "findStatus");
+        QCOMPARE(findStatus->property("text").toString(), QString());
         typeInto(window, words.mid(markAt, 7).toLower());
+        QCOMPARE(findStatus->property("text").toString(), QString());
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_COMPARE(backend.hitCount(), 1);
+        QTRY_COMPARE(findStatus->property("text").toString(), QString("1 of 1"));
         // With the bar open the pages are shorter: the match is on the one shown.
         QTRY_VERIFY(view->property("contentY").toDouble() <= line.y()
                     && line.y() < view->property("contentY").toDouble() + view->height());

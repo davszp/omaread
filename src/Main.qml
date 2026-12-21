@@ -2998,9 +2998,11 @@ ApplicationWindow {
                             font.pixelSize: win.figureSize
                             elide: Text.ElideRight
                             text: backend.searching ? qsTr("Searching…")
-                                // Words changed since the search: the count is the old words'.
+                                // Nothing searched yet, or the words changed since: the
+                                // count would be the old words', so the bar says nothing
+                                // beside what is being typed.
                                 : backend.query === "" || (findField.words !== "" && findField.words !== backend.query)
-                                  ? qsTr("Enter to search")
+                                  ? ""
                                 : backend.hitCount === 0 ? qsTr("No matches")
                                 : qsTr("%1 of %2").arg(win.number(backend.hitIndex + 1)).arg(win.number(backend.hitCount))
                         }
