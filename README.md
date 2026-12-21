@@ -1,6 +1,6 @@
 # Omaread
 
-![Omaread reading The Brothers Karamazov, with three passages highlighted](docs/screenshot.png)
+![The library: classics standing on a two-shelf bookcase, each spine in its cover's colors](docs/library.png)
 
 A book reader for [Omarchy](https://omarchy.org). EPUBs, comics and PDF books, read from the keyboard in your theme's colors, and opened again where you stopped.
 
@@ -15,6 +15,8 @@ There is one Omaread window. Opening another book, from a terminal or a file man
 If you're writing a note, the new book waits until you keep the note with `Ctrl+Enter` or cancel with `Esc`.
 
 ## Reading
+
+![Omaread reading The Brothers Karamazov, with three passages highlighted](docs/screenshot.png)
 
 An EPUB is set the way the book itself sets it, from its own stylesheet: first-line indents, small capitals, centered headings, scene breaks, epigraphs, and the indented lines of poems. Its colors and typeface are left out, so every book follows the theme and your reading settings: `S` chooses serif or sans, the text size, line spacing, column width, and ragged or justified lines. Title pages drawn in black ink take the theme's text color.
 
@@ -31,8 +33,6 @@ Like a printed book's running head, the footer names the part and chapter, "Part
 Choose words with the mouse, or drag across a PDF's page, to highlight them in one of four colors, write a note on them, copy them, or look them up in a dictionary installed on the computer (`sdcv` or `dictd`). Resting the pointer on a highlight with a note shows the note, in the same card as a footnote's. `B` bookmarks the page. The notebook (`Ctrl+N`) lists every bookmark, highlight and note in reading order, and `C` there copies them all as Markdown; `omaread highlights book.epub` prints them, bookmarks included.
 
 ## The library
-
-![The library: classics standing on a two-shelf bookcase, each spine in its cover's colors](docs/library.png)
 
 Use the arrow keys to choose a book. Its title and author appear briefly at the bottom of the window. Hold the mouse button or `Space` to turn the book toward you. Click or press `Enter` to open it.
 
