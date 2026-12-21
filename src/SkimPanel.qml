@@ -58,9 +58,12 @@ Popup {
     }
     onAboutToShow: {
         page = hereNow()
-        pageNumber.text = ""
+        pageNumber.show()
         pageNumber.forceActiveFocus()
     }
+    // The field holds the page looked at, however it was got to: selected,
+    // so a number typed replaces it.
+    onPageChanged: if (visible && pageNumber.text !== "" && parseInt(pageNumber.text) !== page) pageNumber.show()
 
     function move(to) { page = Math.max(1, Math.min(pages, to)) }
     function chapter(step) {
@@ -182,11 +185,42 @@ Popup {
             TextField {
                 id: pageNumber
                 objectName: "pageField"
-                implicitWidth: 180
-                placeholderText: qsTr("Go to page")
+                // A small well in the panel, as wide as its hint and the
+                // longest page number need: an outlined box with a floating
+                // label was the heaviest thing here.
+                implicitWidth: Math.max(pageHint.implicitWidth, pageDigits.width) + leftPadding + rightPadding
+                implicitHeight: Math.round(win.uiSize * 2.2)
+                topPadding: 0
+                bottomPadding: 0
+                leftPadding: Math.round(win.uiSize * 0.8)
+                rightPadding: leftPadding
+                verticalAlignment: TextInput.AlignVCenter
+                Accessible.name: qsTr("Go to page")
                 inputMethodHints: Qt.ImhDigitsOnly
                 validator: IntValidator { bottom: 1; top: Math.max(1, skim.pages) }
-                Material.roundedScale: theme.radius
+                background: Rectangle {
+                    radius: theme.radius
+                    color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.07)
+                }
+                TextMetrics {
+                    id: pageDigits
+                    font: pageNumber.font
+                    text: win.number(Math.max(1, skim.pages))
+                }
+                Label {
+                    id: pageHint
+                    anchors.fill: parent
+                    anchors.leftMargin: pageNumber.leftPadding
+                    verticalAlignment: Text.AlignVCenter
+                    horizontalAlignment: Text.AlignLeft
+                    visible: pageNumber.text === "" && pageNumber.preeditText === ""
+                    text: qsTr("Go to page")
+                    color: win.panelMuted
+                }
+                function show() {
+                    text = String(skim.page)
+                    selectAll()
+                }
                 onTextEdited: if (text !== "") skim.move(parseInt(text))
                 Keys.onReturnPressed: skim.go()
                 Keys.onEnterPressed: skim.go()
@@ -196,12 +230,21 @@ Popup {
                     const forward = (event.key === Qt.Key_Right) !== win.rightToLeft
                     if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
                         chapter ? skim.chapter(forward ? 1 : -1) : skim.move(skim.page + (forward ? 1 : -1))
+                        show()
+                        event.accepted = true
+                    } else if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
+                        // Down reads on, as it does on the page.
+                        const on = event.key === Qt.Key_Down
+                        chapter ? skim.chapter(on ? 1 : -1) : skim.move(skim.page + (on ? 1 : -1))
+                        show()
                         event.accepted = true
                     } else if (event.key === Qt.Key_PageDown || event.key === Qt.Key_PageUp) {
                         skim.chapter(event.key === Qt.Key_PageDown ? 1 : -1)
+                        show()
                         event.accepted = true
                     } else if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
                         skim.move(event.key === Qt.Key_Home ? 1 : skim.pages)
+                        show()
                         event.accepted = true
                     }
                 }
