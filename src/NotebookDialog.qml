@@ -25,10 +25,6 @@ Popup {
                             : filter === "notes" ? m.kind === "highlight" && m.note !== ""
                             : m.kind === "highlight"))
     readonly property var currentMark: marks[noteList.currentIndex]
-    readonly property string removeLabel: !currentMark ? ""
-        : currentMark.kind === "bookmark" ? qsTr("Remove bookmark")
-        : filter === "notes" ? qsTr("Remove note")
-        : currentMark.note ? qsTr("Delete highlight and note") : qsTr("Remove highlight")
     function toggle() { visible ? close() : open() }
     anchors.centerIn: Overlay.overlay
     // Wider than the contents, for the words of a highlight and its
@@ -288,17 +284,10 @@ Popup {
             Layout.fillHeight: true
             visible: !noteList.visible
         }
+        // Del removes the mark chosen; only the way to take that back is shown.
         RowLayout {
             Layout.fillWidth: true
-            visible: noteList.count > 0 || backend.canUndoRemoval
-            Button {
-                objectName: "removeMark"
-                visible: !!notebook.currentMark
-                flat: true
-                focusPolicy: Qt.NoFocus
-                text: notebook.removeLabel + "  (Del)"
-                onClicked: notebook.removeCurrent()
-            }
+            visible: backend.canUndoRemoval
             Item { Layout.fillWidth: true }
             Button {
                 objectName: "undoRemoval"

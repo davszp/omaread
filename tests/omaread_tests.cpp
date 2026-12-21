@@ -3160,7 +3160,6 @@ private slots:
         QTRY_VERIFY(notebook->property("opened").toBool());
         QTest::keyClick(window, Qt::Key_Tab);
         QTest::keyClick(window, Qt::Key_Tab);
-        QCOMPARE(notebook->property("removeLabel").toString(), QString("Remove note"));
         QTest::keyClick(window, Qt::Key_Delete);
         QCOMPARE(backend.highlights().size(), 1);
         QVERIFY(backend.highlights().first().toMap().value("note").toString().isEmpty());
@@ -3170,11 +3169,9 @@ private slots:
         QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
         QCOMPARE(backend.highlights(), original);
         QTest::keyClick(window, Qt::Key_Tab);
-        QCOMPARE(notebook->property("removeLabel").toString(), QString("Remove bookmark"));
         QTest::keyClick(window, Qt::Key_Delete);
         QVERIFY(backend.bookmarks().isEmpty());
         QTest::keyClick(window, Qt::Key_Tab);
-        QCOMPARE(notebook->property("removeLabel").toString(), QString("Delete highlight and note"));
         QTest::keyClick(window, Qt::Key_Delete);
         QVERIFY(backend.notebook().isEmpty());
         backend.save();
