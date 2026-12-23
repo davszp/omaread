@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QCache>
 #include <QMutex>
 #include <QQuickImageProvider>
 
@@ -44,4 +45,7 @@ public:
 
 private:
     std::shared_ptr<OpenBook> m_open;
+    // The images last drawn, in KiB: some seven pages filling a 4K screen, as Qt lets go of ones so large.
+    QMutex m_drawnMutex;
+    QCache<QString, QImage> m_drawn{256 * 1024};
 };

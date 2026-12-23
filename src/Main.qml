@@ -2816,11 +2816,14 @@ ApplicationWindow {
                     }
                 }
 
-                // The pages after these, drawn ahead so turning to them is instant.
+                // The pages around these, drawn once these are so turning to them is
+                // instant. Zoomed in, pages are large, so only the next.
                 Repeater {
-                    model: backend.paged ? win.shownPages.map(page => page + win.shownPages.length)
-                                                       .filter(page => page < backend.sectionCount) : []
+                    model: backend.paged && sheets.count > 0 && sheets.itemAt(0)?.drawn
+                           ? (win.zoom > 1 ? [1] : [-1, 2, 1]).reduce((all, turns) => all.concat(win.shownPages.map(page => page + turns * win.shownPages.length)), [])
+                                                              .filter(page => page >= 0 && page < backend.sectionCount) : []
                     delegate: Image {
+                        objectName: "pageAhead"
                         required property int modelData
                         visible: false
                         asynchronous: true

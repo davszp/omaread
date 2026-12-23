@@ -1130,6 +1130,10 @@ private slots:
         open->set(book);
         QVERIFY(provider.requestImage("page/5/1", &size, QSize(200, 300)).width() > 1);
         QVERIFY(PageProvider::image(*book, "page/5/9", QSize(200, 300)).isNull());
+        // A page drawn is kept: with the file gone, only another size is blank.
+        QVERIFY(QFile::remove(book->path));
+        QVERIFY(provider.requestImage("page/5/1", &size, QSize(200, 300)).width() > 1);
+        QCOMPARE(provider.requestImage("page/5/1", &size, QSize(400, 600)).size(), QSize(1, 1));
     }
 
     void backendRemembersWhereReadingStopped() {
@@ -3822,6 +3826,17 @@ private slots:
         backend.openFile(writePdf(files.path(), 2));
         QTRY_VERIFY(backend.paged());
         auto *spread = item(window->contentItem(), "spread");
+        // The next page is drawn ahead and the last one kept: with the file away, neither is blank.
+        QTRY_VERIFY(item(window->contentItem(), "pageAhead") && item(window->contentItem(), "pageAhead")->property("status").toInt() == 1);
+        const QString pdf = files.filePath("paper.pdf");
+        QVERIFY(QFile::rename(pdf, pdf + ".away"));
+        for (const auto &[key, number] : {std::pair(Qt::Key_PageDown, 1), std::pair(Qt::Key_PageUp, 0)}) {
+            QTest::keyClick(window, key);
+            QTRY_COMPARE(backend.section(), number);
+            QTRY_COMPARE(item(window->contentItem(), "pageImage")->property("status").toInt(), 1);
+            QVERIFY(item(window->contentItem(), "pageImage")->implicitWidth() > 1);
+        }
+        QVERIFY(QFile::rename(pdf + ".away", pdf));
         const double whole = spread->width() / spread->height();
         // C trims the margins: the page shown is its content, a different shape.
         QTest::keyClick(window, Qt::Key_C);
