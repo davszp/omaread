@@ -2594,6 +2594,9 @@ ApplicationWindow {
                                         }
                                     }
                                 }
+                                // Text set shorter leaves the view's height as it was, held by
+                                // the old last page, so its own height splits the pages again.
+                                onHeightChanged: Qt.callLater(win.restore)
                                 onParagraphGapChanged: typeset()
                                 Connections {
                                     target: backend

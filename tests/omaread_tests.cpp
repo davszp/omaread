@@ -3,6 +3,7 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJSValue>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QMimeData>
@@ -2530,6 +2531,80 @@ private slots:
         QTRY_VERIFY(fade->opacity() > 0 && fade->opacity() < 0.9);
         QTRY_VERIFY(!fade->isVisible());
         QVERIFY(legible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void windowSplitsPagesAgainAsTheTextShrinks() {
+        QTemporaryDir dir, files;
+        Translator translator(dir.path() + "/language");
+        Theme theme(dir.path());
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("omaread", backend.createPageProvider());
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        backend.setTransition("none");
+
+        QString markdown = "# Story\n\n";
+        for (int i = 0; i < 120; ++i)
+            markdown += QString("Paragraph %1. ").arg(i) + QString("It was a long walk home and the lamps were lit. ").repeated(6) + "\n\n";
+        backend.setLineSpacing("relaxed");
+        backend.setColumnWidth("narrow");
+        backend.openFile(writeText(files.filePath("story.md"), markdown.toUtf8()));
+        QTRY_VERIFY(backend.isOpen());
+        auto *prose = item(window->contentItem(), "prose");
+        auto *view = item(window->contentItem(), "view");
+        QVERIFY(prose && view);
+        auto *document = prose->property("textDocument").value<QQuickTextDocument *>();
+        const auto tops = [&] {
+            QVariant pages = window->property("pageTops");
+            if (pages.canConvert<QJSValue>())
+                pages = pages.value<QJSValue>().toVariant();
+            return pages.toList();
+        };
+        // The pages are those the chapter splits into as it's set now, and
+        // the page shown is one of them.
+        const auto split = [&] {
+            const QVariantList now = tops();
+            return now.size() > 1 && now == backend.pageStarts(document, view->height())
+                && now.contains(view->property("contentY"));
+        };
+        QTRY_VERIFY(split());
+        backend.setPosition(0.5);
+        QMetaObject::invokeMethod(window, "restore");
+        QTRY_VERIFY(view->property("contentY").toDouble() > 1000);
+
+        // Each of these sets the text shorter, on fewer pages.
+        const auto shrinks = [&](const std::function<void()> &change) {
+            const auto pages = tops().size();
+            const double height = prose->height();
+            change();
+            QTRY_VERIFY(prose->height() < height);
+            QTRY_VERIFY(split());
+            QVERIFY(tops().size() < pages);
+            // Still about halfway.
+            QVERIFY(qAbs(backend.position() - 0.5) < 0.1);
+        };
+        shrinks([&] { backend.setLineSpacing("compact"); });
+        shrinks([&] { backend.setColumnWidth("wide"); });
+        shrinks([&] {
+            QTest::keyClick(window, Qt::Key_Minus);
+            QTest::keyClick(window, Qt::Key_Minus);
+        });
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
