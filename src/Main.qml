@@ -186,6 +186,10 @@ ApplicationWindow {
     // to be swapped may have been drawn before the text changed.
     property int proseFrames: 0
     property bool proseAgain: false
+    // Nor can Qt be left to tell which part it has drawn: in a chapter set in
+    // a table, or reopened partway, it takes pages it never drew for drawn,
+    // and they come up blank. So each page turned to asks for the text too.
+    function drawProse() { if (!backend.paged) proseAgain = !proseAgain }
 
     // How pages are drawn: fitted whole into the window, or across its width,
     // and then scaled by zoom.
@@ -2476,6 +2480,7 @@ ApplicationWindow {
                             // page before the one being read.
                             property real placedY: 0
                             onContentYChanged: {
+                                win.drawProse()
                                 if (win.restoring) {
                                     placedY = contentY
                                 } else if (contentHeight > height && Math.abs(contentY - placedY) >= 1) {
@@ -2488,7 +2493,7 @@ ApplicationWindow {
                                 }
                             }
                             onContentHeightChanged: Qt.callLater(win.restore)
-                            onHeightChanged: Qt.callLater(win.restore)
+                            onHeightChanged: { win.drawProse(); Qt.callLater(win.restore) }
                             onWidthChanged: Qt.callLater(win.restore)
 
                             // A paged book's page, or two side by side, fitted to the
