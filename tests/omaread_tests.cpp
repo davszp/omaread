@@ -4182,6 +4182,67 @@ private slots:
         QVERIFY(ink() > 200);
     }
 
+    // A chapter set in a table, as plays often are: Qt took the pages after
+    // the one a book was reopened at for drawn, and they came up blank.
+    void windowDrawsEveryPageOfATable() {
+        QTemporaryDir dir, files;
+        Translator translator(dir.path() + "/language");
+        Theme theme(dir.path());
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.addImageProvider("omaread", backend.createPageProvider());
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        window->resize(900, 600);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        backend.setTransition("none");
+
+        QByteArray rows;
+        for (int i = 0; i < 300; ++i)
+            rows += "<tr><td>" + QByteArray::number(i) + "</td><td><p>A speech long enough to run over more than one line of the "
+                    "page, as they do when somebody in a play has a great deal to say.</p></td></tr>";
+        backend.openFile(writeChapterEpub(files.filePath("play.epub"), "<table>" + rows + "</table>"));
+        QTRY_VERIFY(backend.isOpen());
+        auto *prose = item(window->contentItem(), "prose");
+        auto *view = item(window->contentItem(), "view");
+        QVERIFY(prose && view);
+        QTRY_VERIFY(prose->property("length").toInt() > 10000);
+
+        // How much of the page is ink: the text's color where its lines stand.
+        const auto ink = [&] {
+            const QImage page = window->grabWindow();
+            const QColor paper = theme.background();
+            const QRectF area = prose->mapRectToScene(prose->boundingRect()).intersected(view->mapRectToScene(view->boundingRect()));
+            const qreal scale = page.devicePixelRatio();
+            int marks = 0;
+            for (int y = int(area.top() * scale); y < int(area.bottom() * scale) && y < page.height(); y += 2)
+                for (int x = int(area.left() * scale); x < int(area.right() * scale) && x < page.width(); x += 2)
+                    if (qAbs(page.pixelColor(x, y).lightness() - paper.lightness()) > 60)
+                        ++marks;
+            return marks;
+        };
+        QTRY_VERIFY(ink() > 1000);
+
+        backend.setPosition(0.5);
+        QMetaObject::invokeMethod(window, "restore");
+        QTRY_VERIFY(view->property("contentY").toDouble() > 3000);
+        QTest::qWait(100);
+        QVERIFY(ink() > 1000);
+        for (const char *turn : {"forward", "forward", "forward", "backward", "backward", "backward", "backward", "backward"}) {
+            const double from = view->property("contentY").toDouble();
+            QMetaObject::invokeMethod(window, turn);
+            QVERIFY(view->property("contentY").toDouble() != from);
+            QTest::qWait(100);
+            QVERIFY2(ink() > 1000, turn);
+        }
+    }
+
     // On a shelf, Space held takes a book out from the first moment, and
     // again once a book's been opened and put away: the library has the keys
     // whenever it's shown, not the window.
