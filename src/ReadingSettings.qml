@@ -16,6 +16,11 @@ Popup {
         if (backend.open)
             win.giveKeysBack()
     }
+    // Closing the window doesn't keep one either.
+    Connections {
+        target: win
+        function onClosing() { if (settings.picking) settings.dropFont() }
+    }
     objectName: "settings"
     // There and gone at once, as in Plain and Folio.
     enter: Transition {}
@@ -293,6 +298,16 @@ Popup {
                     Accessible.role: Accessible.ListItem
                     Accessible.name: modelData
                     Accessible.onPressAction: settings.keepFont(index)
+                    // Some themes' selection is the panel's own color, so the
+                    // row is marked at the edge, as in the settings.
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 3
+                        height: Math.round(win.uiSize * 1.6)
+                        color: win.panelAccent
+                        visible: fontRow.ListView.isCurrentItem
+                    }
                     Label {
                         anchors.fill: parent
                         anchors.leftMargin: 12

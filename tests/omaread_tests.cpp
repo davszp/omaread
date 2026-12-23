@@ -1865,6 +1865,14 @@ private slots:
         QTRY_COMPARE(backend.typeface(), first);
         QVERIFY(clickAway(false));
         QCOMPARE(backend.typeface(), QString("sans"));
+
+        // Nor does closing the window keep one.
+        QVERIFY(pick());
+        const bool atEnd = backend.fontFamilies().indexOf("Noto Sans") == backend.fontFamilies().size() - 1;
+        QTest::keyClick(window, atEnd ? Qt::Key_Up : Qt::Key_Down);
+        QTRY_VERIFY(backend.typeface() != "sans");
+        window->close();
+        QCOMPARE(backend.typeface(), QString("sans"));
     }
 
     void backendRemembersTheTypesHidden() {
