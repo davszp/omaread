@@ -1406,7 +1406,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+N"; enabled: backend.open && !win.busy; onActivated: notebook.open() }
     Shortcut { sequence: "G"; enabled: win.reading; onActivated: skim.open() }
     Shortcut { sequences: ["/", StandardKey.Find]; enabled: win.shelfKeys && backend.library.length > 0; onActivated: { win.searchOpen = true; shelfSearch.forceActiveFocus() } }
-    Shortcut { sequences: ["/", StandardKey.Find]; enabled: backend.open && settled && !help.opened && !contents.visible && !notebook.visible && !skim.visible; onActivated: win.startFinding() }
+    Shortcut { sequences: ["/", StandardKey.Find]; enabled: backend.open && settled && !help.opened && !contents.visible && !notebook.visible && !skim.visible && !settings.visible; onActivated: win.startFinding() }
     Shortcut { sequences: ["N", StandardKey.FindNext]; enabled: win.reading && backend.hitCount > 0; onActivated: backend.nextHit() }
     Shortcut { sequences: ["Shift+N", StandardKey.FindPrevious]; enabled: win.reading && backend.hitCount > 0; onActivated: backend.previousHit() }
     Shortcut { sequences: ["+", "="]; enabled: win.reading; onActivated: win.resize(1) }
@@ -2566,9 +2566,7 @@ ApplicationWindow {
                                 activeFocusOnPress: false
                                 wrapMode: TextEdit.Wrap
                                 font.pixelSize: win.readingSize
-                                // Noto Serif comes with Omarchy; elsewhere fontconfig finds the
-                                // nearest. The sans is the desktop's own.
-                                font.family: backend.typeface === "serif" ? "Noto Serif" : "Noto Sans"
+                                font.family: backend.typefaceFamily
                                 color: theme.foreground
                                 selectionColor: win.proseAgain ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.996) : theme.accent
                                 selectedTextColor: theme.accentForeground

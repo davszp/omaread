@@ -1756,6 +1756,117 @@ private slots:
         QVERIFY(again.justify());
     }
 
+    void backendSetsTextInAnInstalledFont() {
+        QTemporaryDir state;
+        FakePicker picker;
+        QString family;
+        {
+            Backend backend(state.path(), &picker);
+            QCOMPARE(backend.typefaceFamily(), QString("Noto Serif"));
+            const QStringList families = backend.fontFamilies();
+            if (families.isEmpty())
+                QSKIP("no fonts installed");
+            family = families.last();
+            backend.setTypeface(family);
+            QCOMPARE(backend.typeface(), family);
+            QCOMPARE(backend.typefaceFamily(), family);
+            backend.setTypeface("No Such Font");
+            QCOMPARE(backend.typeface(), family);
+            backend.save();
+        }
+        Backend again(state.path(), &picker);
+        QCOMPARE(again.typeface(), family);
+    }
+
+    void fontsOfEveryLivingScriptAreListed() {
+        QTemporaryDir state;
+        FakePicker picker;
+        Backend backend(state.path(), &picker);
+        const QStringList all = QFontDatabase::families(), listed = backend.fontFamilies();
+        int seen = 0;
+        for (const char *family : {"Noto Sans Gujarati", "Noto Sans Gurmukhi", "Noto Sans Oriya", "Noto Sans Thaana",
+                                   "Noto Sans Cherokee", "Noto Serif Ethiopic"})
+            if (all.contains(family)) {
+                ++seen;
+                QVERIFY2(listed.contains(family), family);
+            }
+        for (const char *family : {"Material Symbols Outlined", "Noto Sans Symbols 2", "Noto Color Emoji"})
+            QVERIFY2(!listed.contains(family), family);
+        if (seen == 0)
+            QSKIP("none of these fonts are installed");
+    }
+
+    void windowDropsAFontOnlyTried() {
+        QTemporaryDir dir, files;
+        Translator translator(dir.path() + "/language");
+        Theme theme(dir.path());
+        FakePicker picker;
+        Backend backend(dir.path() + "/state", &picker);
+        if (backend.fontFamilies().size() < 3)
+            QSKIP("too few fonts installed");
+        QQmlApplicationEngine engine;
+        auto *window = readerWindow(engine, translator, theme, backend);
+        QVERIFY(window);
+        QTRY_VERIFY(window->property("settled").toBool());
+        backend.openFile(writeText(files.filePath("story.md"), "# Story\n\nWords.\n"));
+        QTRY_VERIFY(backend.isOpen());
+        QObject *settings = window->findChild<QObject *>("settings");
+        QVERIFY(settings);
+        const auto pick = [&] {
+            QTest::keyClick(window, Qt::Key_S);
+            QTest::keyClick(window, Qt::Key_Right);
+            QTest::keyClick(window, Qt::Key_Right);
+            return settings->property("picking").toBool();
+        };
+        // Again if need be: Qt passes over a click outside a panel that has only
+        // just opened, for longer on a busy machine.
+        const auto clickAway = [&](bool afterAnArrow) {
+            for (int i = 0; i < 50 && settings->property("visible").toBool(); ++i) {
+                if (afterAnArrow)
+                    QTest::keyClick(window, Qt::Key_Up);
+                QTest::mouseClick(window, Qt::LeftButton, {}, QPoint(window->width() / 2, 60));
+                QTest::qWait(60);
+            }
+            return !settings->property("visible").toBool();
+        };
+        QVERIFY(pick());
+        // Ctrl+F doesn't open the find bar behind the fonts.
+        QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
+        QVERIFY(!window->property("finding").toBool());
+        // A click on the page right after an arrow puts back the font before,
+        // and that arrow's font doesn't come after it.
+        QVERIFY(clickAway(true));
+        QTest::qWait(200);
+        QCOMPARE(backend.typeface(), QString("sans"));
+        // The search has let go of the keys: the settings have them.
+        QTest::keyClick(window, Qt::Key_S);
+        QTRY_VERIFY(settings->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(settings->property("row").toInt(), 1);
+        QTest::qWait(200);
+        QCOMPARE(backend.typeface(), QString("sans"));
+        QTest::keyClick(window, Qt::Key_S);
+        QTRY_VERIFY(!settings->property("visible").toBool());
+
+        // The first match is tried as it's typed, and gone when it's cleared.
+        QTest::keyClick(window, Qt::Key_S);
+        QTest::keyClick(window, Qt::Key_Right);
+        QVERIFY(settings->property("picking").toBool());
+        const QString name = backend.fontFamilies().constFirst();
+        for (const QChar letter : name)
+            QTest::keyClick(window, letter.toLatin1());
+        const QString first = settings->property("found").toStringList().value(0);
+        QTRY_COMPARE(backend.typeface(), first);
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_Backspace);
+        QTRY_COMPARE(backend.typeface(), QString("sans"));
+        for (const QChar letter : name)
+            QTest::keyClick(window, letter.toLatin1());
+        QTRY_COMPARE(backend.typeface(), first);
+        QVERIFY(clickAway(false));
+        QCOMPARE(backend.typeface(), QString("sans"));
+    }
+
     void backendRemembersTheTypesHidden() {
         QTemporaryDir state;
         FakePicker picker;
@@ -2649,6 +2760,36 @@ private slots:
         QTest::keyClick(window, Qt::Key_Right);
         QCOMPARE(backend.typeface(), QString("sans"));
         QCOMPARE(backend.section(), 0);
+        // Past sans are the fonts installed: an arrow tries one on the page,
+        // Escape puts back the one before, and Enter keeps it.
+        const QStringList families = backend.fontFamilies();
+        if (families.size() > 2) {
+            QObject *fonts = window->findChild<QObject *>("settings");
+            QTest::keyClick(window, Qt::Key_Right);
+            QVERIFY(fonts->property("picking").toBool());
+            QCOMPARE(backend.typeface(), QString("sans"));
+            const bool atEnd = families.indexOf("Noto Sans") == families.size() - 1;
+            QTest::keyClick(window, atEnd ? Qt::Key_Up : Qt::Key_Down);
+            QTRY_VERIFY(backend.typeface() != "sans");
+            const QString tried = backend.typeface();
+            QCOMPARE(prose->property("font").value<QFont>().family(), tried);
+            QTest::keyClick(window, Qt::Key_Escape);
+            QVERIFY(!fonts->property("picking").toBool());
+            QVERIFY(fonts->property("visible").toBool());
+            QCOMPARE(backend.typeface(), QString("sans"));
+            // Typing narrows the list; S is a letter there.
+            QTest::keyClick(window, Qt::Key_Right);
+            for (const QChar letter : tried)
+                QTest::keyClick(window, letter.toLatin1());
+            QVERIFY(fonts->property("visible").toBool());
+            const QString first = fonts->property("found").toStringList().value(0);
+            QVERIFY(first.contains(tried));
+            QTest::keyClick(window, Qt::Key_Return);
+            QCOMPARE(backend.typeface(), first);
+            QVERIFY(!fonts->property("picking").toBool());
+            QTest::keyClick(window, Qt::Key_Left);
+            QCOMPARE(backend.typeface(), QString("sans"));
+        }
         // Line spacing, the column, and justified lines, each two rows on.
         QTest::keyClick(window, Qt::Key_Down);
         QTest::keyClick(window, Qt::Key_Down);
