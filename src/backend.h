@@ -88,6 +88,9 @@ class Backend : public QObject {
     Q_PROPERTY(bool tintPages READ tintPages WRITE setTintPages NOTIFY settingsChanged)
     // Two pages side by side, as a printed book or comic opens.
     Q_PROPERTY(bool spread READ spread WRITE setSpread NOTIFY settingsChanged)
+    // A flowing book open at two pages. Apart from the one above, so comics
+    // read in twos don't open every novel that way.
+    Q_PROPERTY(bool facingPages READ facingPages WRITE setFacingPages NOTIFY settingsChanged)
     Q_PROPERTY(bool panelView READ panelView WRITE setPanelView NOTIFY sectionChanged)
     Q_PROPERTY(int step READ step NOTIFY sectionChanged)
     Q_PROPERTY(int stepBack READ stepBack NOTIFY sectionChanged)
@@ -233,6 +236,8 @@ public:
     void setInk(const QColor &ink);
     bool spread() const { return m_spread; }
     void setSpread(bool spread);
+    bool facingPages() const { return m_facingPages; }
+    void setFacingPages(bool facing);
     bool panelView() const { return m_panelView; }
     void setPanelView(bool enabled);
     int step() const { return pageStep(m_section); }
@@ -667,6 +672,7 @@ private:
     QString m_columnWidth = "medium";
     bool m_justify = false;
     bool m_spread = false;
+    bool m_facingPages = false;
     bool m_panelView = false;
     // As on a Kindle, pages change at once until the reader picks a turn.
     QString m_transition = "none";
