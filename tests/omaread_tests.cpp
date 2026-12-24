@@ -21,6 +21,7 @@
 #include <QtConcurrent>
 #include <QtTest>
 
+#include <QAbstractTextDocumentLayout>
 #include <QAccessible>
 #include <QBuffer>
 #include <QPainter>
@@ -40,6 +41,7 @@
 #include "filepicker.h"
 #include "pageprovider.h"
 #include "stylesheet.h"
+#include "textflow.h"
 #include "theme.h"
 #include "themefade.h"
 #include "translator.h"
@@ -3105,6 +3107,74 @@ private slots:
         backend.close();
         QVERIFY(backend.library().first().toMap().value("finished").toBool());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void wordsGoFromOnePageToTwo() {
+        // Set anew at two pages, every word on view goes from the very place it
+        // had to the one it has, once, and words that were on no page come from
+        // beyond its edge.
+        QTextDocument document;
+        document.setDocumentMargin(0);
+        QString text;
+        for (int i = 0; i < 400; ++i)
+            text += QString("word%1%2").arg(i).arg(i % 23 == 22 ? "\n" : " ");
+        document.setPlainText(text);
+        const double height = 400;
+        const auto topOf = [&](int character) {
+            const QTextBlock block = document.findBlock(character);
+            const QTextLine line = block.layout()->lineForTextPosition(character - block.position());
+            const QRectF box = document.documentLayout()->blockBoundingRect(block);
+            return QPointF(box.left() + line.cursorToX(character - block.position()), box.top() + line.y());
+        };
+        document.setTextWidth(500);
+        const auto tops = Layout::split(document, height).tops;
+        QVERIFY(tops.size() > 2);
+        const QList<TextFlow::Page> one{{QPointF(150, 40), 0, tops[1] - 1}};
+        const auto before = TextFlow::linesOf(document, one, height);
+        QHash<int, QPointF> was;
+        for (const auto &line : before)
+            for (int word : line.words)
+                was[word] = topOf(word);
+
+        // As it is, nothing moves.
+        for (const auto &run : TextFlow::runsBetween(before, before, height)) {
+            QCOMPARE(run.from, run.to);
+            QCOMPARE(run.across, 0.0);
+        }
+
+        document.setTextWidth(330);
+        const auto narrow = Layout::split(document, height).tops;
+        QVERIFY(narrow.size() > 3);
+        const QList<TextFlow::Page> two{{QPointF(30, 40), 0, narrow[1] - 1}, {QPointF(440, 40), narrow[1], narrow[2] - 1}};
+        const auto after = TextFlow::linesOf(document, two, height);
+        const auto runs = TextFlow::runsBetween(before, after, height);
+        int end = -1, came = 0, together = 0;
+        for (const auto &run : runs) {
+            QVERIFY(run.start >= end && run.end > run.start);
+            end = run.end;
+            QVERIFY(run.left || run.arrives);
+            // At its own size all the way.
+            QVERIFY(std::abs(run.from.width() - run.to.width()) < 1);
+            QCOMPARE(run.from.height(), run.to.height());
+            QVERIFY(run.across >= 0 && run.across <= 1);
+            const QPointF at = topOf(run.start);
+            const bool second = at.y() >= two[1].from - 0.5;
+            if (run.arrives)
+                QVERIFY((run.to.topLeft() - (second ? QPointF(440 + at.x(), 40 + at.y() - two[1].from) : QPointF(30, 40) + at)).manhattanLength() < 0.01);
+            if (run.left) {
+                QVERIFY((run.from.topLeft() - (QPointF(150, 40) + was[run.start])).manhattanLength() < 0.01);
+            } else {
+                ++came;
+                QVERIFY(run.from.top() >= height - 1);
+            }
+            together += document.toPlainText().mid(run.start, run.end - run.start).trimmed().count(' ') > 0;
+        }
+        QVERIFY(came > 0 && together > 0);
+        // Every word on a page, before or after, is in one of them.
+        for (const auto *lines : {&before, &after})
+            for (const auto &line : *lines)
+                for (int word : line.shown ? line.words : QList<int>())
+                    QCOMPARE(std::count_if(runs.begin(), runs.end(), [&](const auto &run) { return word >= run.start && word < run.end; }), 1);
     }
 
     void windowOpensABookAtTwoPages() {

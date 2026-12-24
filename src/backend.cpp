@@ -37,6 +37,7 @@
 #include "layout.h"
 #include "portalfilepicker.h"
 #include "stylesheet.h"
+#include "textflow.h"
 
 namespace {
 
@@ -64,6 +65,7 @@ Backend::Backend(const QString &stateDirectory, FilePicker *picker, QObject *par
     : QObject(parent),
       m_stateFile((stateDirectory.isEmpty() ? defaultStateDirectory() : stateDirectory) + "/library.json"),
       m_picker(picker ? picker : new PortalFilePicker(this)) {
+    TextFlow::registerType();
     // The chapter being read follows the section, and the place within it.
     const auto chapter = [this] {
         m_chapter = tocIndex();

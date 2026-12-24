@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 import QtQuick.Window
+import Omaread
 
 ApplicationWindow {
     id: win
@@ -431,7 +432,10 @@ ApplicationWindow {
     readonly property int gutter: Math.max(2 * pageSide, readingSize * 3)
     readonly property real roomForPage: (view.width - 2 * pageSide - gutter) / 2
     readonly property bool roomForTwo: roomForPage >= readingSize * 18
-    readonly property bool openAtTwo: !backend.paged && backend.facingPages && roomForTwo
+    // The reader's choice, followed once the words can go to their new places.
+    property bool facingPages: false
+    Component.onCompleted: facingPages = backend.facingPages
+    readonly property bool openAtTwo: !backend.paged && facingPages && roomForTwo
     readonly property int pagesShown: openAtTwo ? 2 : 1
     // The width the text takes up, with the gutter between two pages.
     readonly property real textWidth: openAtTwo ? 2 * prose.width + gutter : prose.width
@@ -444,6 +448,38 @@ ApplicationWindow {
         backend.facingPages = !backend.facingPages
         if (backend.facingPages && !roomForTwo)
             say(qsTr("Two pages need a wider window"))
+    }
+    Connections {
+        target: backend
+        function onSettingsChanged() { win.followFacingPages() }
+    }
+    // One page becomes two, or two become one, before the reader's eyes: the
+    // words go to where they are now set, as a line does when it's set anew.
+    function followFacingPages() {
+        if (backend.facingPages === facingPages || pendingTurn?.kind === "flow")
+            return
+        const follow = () => facingPages = backend.facingPages
+        // Nothing to see, or nothing to draw it with.
+        if (!backend.open || !settled || backend.paged || !roomForTwo || opening.running || GraphicsInfo.api === GraphicsInfo.Software) {
+            follow()
+            return
+        }
+        turn(1, () => {
+            flow.leave(prose.textDocument, pagesOnView())
+            follow()
+            Qt.callLater(landFlow)
+        }, "flow")
+    }
+    function landFlow() {
+        if (turnKind === "flow")
+            flow.arrive(prose.textDocument, pagesOnView())
+    }
+    // Where each page on view has its text, and the part of the chapter on it.
+    function pagesOnView() {
+        const pages = [{ x: prose.x, y: prose.y, from: view.contentY, to: pageFoot(pageIndexAt(view.contentY)) }]
+        if (facingPage.shown)
+            pages.push({ x: facingPage.x, y: facingPage.y, from: facingPage.from, to: pageFoot(facingPage.index) })
+        return pages
     }
     onOpenAtTwoChanged: {
         // The last two pages are the end of the chapter, but alone the first
@@ -892,7 +928,7 @@ ApplicationWindow {
         backend.transition = kinds[(kinds.indexOf(backend.transition) + 1) % kinds.length]
         say(qsTr("Page turn: %1").arg(transitionName(backend.transition)))
     }
-    function turn(direction, action) {
+    function turn(direction, action, kind = backend.transition) {
         // A turn asked for while one plays ends that one at once.
         if (turnAnimation.running)
             turnAnimation.complete()
@@ -904,11 +940,11 @@ ApplicationWindow {
             action()
             return
         }
-        if (backend.transition === "none" || !settled) {
+        if (kind === "none" || !settled) {
             action()
             return
         }
-        pendingTurn = { direction: direction, action: action, frames: 0 }
+        pendingTurn = { direction: direction, action: action, kind: kind, frames: 0 }
         snapshot.scheduleUpdate()
         turnTimeout.restart()
     }
@@ -918,7 +954,7 @@ ApplicationWindow {
         turnTimeout.stop()
         turnDirection = waiting.direction
         turnProgress = 0
-        turnKind = backend.transition
+        turnKind = waiting.kind
         waiting.action()
         turnAnimation.restart()
     }
@@ -943,6 +979,7 @@ ApplicationWindow {
     function endTurn() {
         turnKind = ""
         turnProgress = 0
+        flow.clear()
     }
 
     NumberAnimation {
@@ -957,7 +994,7 @@ ApplicationWindow {
         // landing, on the curve most interfaces move by; a page turned over
         // or faded keeps an even swing. The times are the usual ones for
         // something that size moving that far.
-        duration: win.turnKind === "flip" ? 450 : win.turnKind === "fade" ? 220 : win.turnKind === "cover" ? 280 : 250
+        duration: win.turnKind === "flow" ? 480 : win.turnKind === "flip" ? 450 : win.turnKind === "fade" ? 220 : win.turnKind === "cover" ? 280 : 250
         easing.type: win.turnKind === "flip" || win.turnKind === "fade" ? Easing.InOutSine : Easing.BezierSpline
         easing.bezierCurve: [0.4, 0, 0.2, 1, 1, 1]
         onFinished: win.endTurn()
@@ -2500,8 +2537,10 @@ ApplicationWindow {
                             }
                         ]
 
+                        // Left out of the pictures the words are cut from.
                         Rectangle {
                             anchors.fill: parent
+                            visible: win.turnKind !== "flow" && win.pendingTurn?.kind !== "flow"
                             color: theme.background
                         }
 
@@ -2816,7 +2855,7 @@ ApplicationWindow {
                         live: false
                         width: stage.width
                         height: stage.height
-                        x: win.turnKind === "" ? -width - 64
+                        x: win.turnKind === "" || win.turnKind === "flow" ? -width - 64
                          : win.turnKind === "slide" ? -win.turnSide * width * win.turnProgress
                          : win.turnKind === "cover" && win.turnDirection < 0 ? -win.turnSide * width * win.turnProgress : 0
                         z: stage.front ? 0 : 1
@@ -2839,6 +2878,28 @@ ApplicationWindow {
                                 GradientStop { position: 1; color: coverEdgeOut.onLeft ? "black" : "transparent" }
                             }
                         }
+                    }
+
+                    // The words going from one page to two, or back. The page
+                    // as it now is waits out of sight until they are there.
+                    ShaderEffectSource {
+                        id: landing
+                        visible: win.turnKind === "flow"
+                        sourceItem: visible ? stage : null
+                        hideSource: visible
+                        x: -width - 64
+                        width: stage.width
+                        height: stage.height
+                        textureSize: snapshot.textureSize
+                    }
+                    TextFlow {
+                        id: flow
+                        objectName: "flow"
+                        anchors.fill: parent
+                        visible: win.turnKind === "flow"
+                        before: snapshot
+                        after: landing
+                        progress: win.turnProgress
                     }
 
                     // The page turning over casts a soft shadow on the page
