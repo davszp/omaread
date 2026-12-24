@@ -4174,6 +4174,11 @@ private slots:
         QTRY_VERIFY(qAbs(spread->width() / spread->height() - whole) > 0.01);
         QTest::keyClick(window, Qt::Key_C);
         QVERIFY(!backend.trimMargins());
+        // The last page stays until the next is drawn: the window behind never shows.
+        QTRY_COMPARE(item(window->contentItem(), "pageImage")->property("status").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_PageDown);
+        QCOMPARE(window->grabWindow().pixelColor(spread->mapToScene(QPointF(9, 9)).toPoint()), QColor(Qt::white));
+        QTest::keyClick(window, Qt::Key_PageUp);
         // Zooming around a point keeps what is under it there.
         auto *view = item(window->contentItem(), "view");
         // A point well inside the page, where the view can keep it in place.

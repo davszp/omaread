@@ -2700,10 +2700,12 @@ ApplicationWindow {
 
                                 Repeater {
                                     id: sheets
-                                    model: win.shownPages
+                                    // A count, so a sheet outlives a turn and keeps the last page until the next is drawn.
+                                    model: win.shownPages.length
                                     delegate: BookPage {
                                         id: pageSheet
-                                        required property int modelData
+                                        required property int index
+                                        readonly property int modelData: win.shownPages[index] ?? 0
                                         page: modelData
                                         tint: win.tint
                                         crop: win.crop(modelData)

@@ -58,7 +58,7 @@ Item {
             source: "image://omaread/page/" + backend.bookId + "/" + sheet.page + sheet.tint
             sourceSize: Qt.size(Math.round(width * Screen.devicePixelRatio), Math.round(height * Screen.devicePixelRatio))
             asynchronous: true
-            retainWhileLoading: true
+            retainWhileLoading: backend.transition === "none"
             fillMode: Image.PreserveAspectFit
         }
 
