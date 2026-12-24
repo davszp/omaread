@@ -2828,10 +2828,9 @@ ApplicationWindow {
                         visible: false
                         asynchronous: true
                         source: "image://omaread/page/" + backend.bookId + "/" + modelData + win.tint
-                        // The whole page, at the size the page shows it, as the page asks for it.
-                        sourceSize: Qt.size(Math.round(spreadRow.pageHeight / win.crop(modelData).height * win.fullAspect(modelData)
-                                                       * Screen.devicePixelRatio),
-                                            Math.round(spreadRow.pageHeight / win.crop(modelData).height * Screen.devicePixelRatio))
+                        // The whole page, rounded as the page itself is: a pixel off, and it would be drawn again.
+                        sourceSize: Qt.size(Math.round(Math.round(spreadRow.pageHeight * win.aspect(modelData)) / win.crop(modelData).width * Screen.devicePixelRatio),
+                                            Math.round(Math.round(spreadRow.pageHeight) / win.crop(modelData).height * Screen.devicePixelRatio))
                     }
                 }
 
