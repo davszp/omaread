@@ -146,6 +146,7 @@ bool Backend::readState() {
     m_textScale = std::clamp(state.value("textScale").toDouble(defaultTextScale), 0.8, 4.0);
     m_tintPages = state.value("tintPages").toBool();
     m_spread = state.value("spread").toBool();
+    m_facingPages = state.value("facingPages").toBool();
     if (const QString transition = state.value("transition").toString(); transitions().contains(transition))
         m_transition = transition;
     if (const QString value = state.value("typeface").toString(); isTypeface(value))
@@ -260,7 +261,8 @@ void Backend::save() {
                                       return marks;
                                   }()}});
     const QJsonObject state{
-        {"textScale", m_textScale}, {"tintPages", m_tintPages}, {"spread", m_spread}, {"transition", m_transition},
+        {"textScale", m_textScale}, {"tintPages", m_tintPages}, {"spread", m_spread}, {"facingPages", m_facingPages},
+        {"transition", m_transition},
         {"typeface", m_typeface},   {"lineSpacing", m_lineSpacing}, {"columnWidth", m_columnWidth},
         {"justify", m_justify}, {"wordsPerMinute", m_wordsPerMinute},
         {"progressShows", m_progressShows}, {"folders", QJsonArray::fromStringList(m_folders)},
@@ -882,6 +884,14 @@ void Backend::setSpread(bool spread) {
     m_spread = spread;
     emit settingsChanged();
     updateSpread();
+    scheduleSave();
+}
+
+void Backend::setFacingPages(bool facing) {
+    if (facing == m_facingPages)
+        return;
+    m_facingPages = facing;
+    emit settingsChanged();
     scheduleSave();
 }
 

@@ -56,6 +56,9 @@ Popup {
                     { value: "wide", label: qsTr("Wide") }] },
         { key: "justify", label: qsTr("Alignment"),
           options: [{ value: false, label: qsTr("Ragged") }, { value: true, label: qsTr("Justified") }] },
+        // A window too narrow for two shows one, and says why here.
+        { key: "facingPages", label: backend.facingPages && !win.roomForTwo ? qsTr("Pages: two need a wider window") : qsTr("Pages"),
+          options: [{ value: false, label: qsTr("One") }, { value: true, label: qsTr("Two") }] },
         { key: "transition", label: qsTr("Page turn"),
           options: backend.transitions.map(kind => ({ value: kind, label: win.transitionName(kind) })) }
     ]
