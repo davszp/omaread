@@ -9,6 +9,7 @@
 #include <QMimeData>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQmlExpression>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickTextDocument>
@@ -4195,6 +4196,38 @@ private slots:
         QTRY_VERIFY(qAbs(spread->width() / spread->height() - whole) > 0.01);
         QTest::keyClick(window, Qt::Key_C);
         QVERIFY(!backend.trimMargins());
+        // The last page stays until the next is drawn: the window behind never shows.
+        QTRY_COMPARE(item(window->contentItem(), "pageImage")->property("status").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_PageDown);
+        QCOMPARE(window->grabWindow().pixelColor(spread->mapToScene(QPointF(9, 9)).toPoint()), QColor(Qt::white));
+        QTest::keyClick(window, Qt::Key_PageUp);
+        // So does the page itself when zoomed, with a moving page turn chosen too.
+        QTRY_COMPARE(item(window->contentItem(), "pageImage")->property("status").toInt(), 1);
+        backend.setTransition("slide");
+        window->setProperty("zoom", 1.5);
+        QCOMPARE(window->grabWindow().pixelColor(spread->mapToScene(QPointF(9, 9)).toPoint()), QColor(Qt::white));
+        // A turn that stays on the page doesn't stop it from being drawn.
+        QPointer<QQuickItem> sheet = item(window->contentItem(), "pageImage");
+        QQmlExpression(qmlContext(window), window, "turn(1, () => {})").evaluate();
+        QTRY_COMPARE(window->property("turnKind").toString(), QString("slide"));
+        QTRY_VERIFY(!window->property("turning").toBool());
+        QTRY_COMPARE(sheet->property("status").toInt(), 1);
+        window->setProperty("zoom", 1.0);
+        // One to the next page starts on a new sheet, so the last page isn't there to move in again.
+        QTest::keyClick(window, Qt::Key_PageDown);
+        QTRY_COMPARE(backend.section(), 1);
+        QTRY_VERIFY(!sheet);
+        QTRY_VERIFY(!window->property("turning").toBool());
+        backend.setTransition("none");
+        QTest::keyClick(window, Qt::Key_PageUp);
+        QTRY_COMPARE(item(window->contentItem(), "pageImage")->property("status").toInt(), 1);
+        // Going from one page to two and back keeps the sheet, and so its page, too.
+        sheet = item(window->contentItem(), "pageImage");
+        backend.setSpread(true);
+        QCOMPARE(window->property("shownPages").value<QJSValue>().property("length").toInt(), 2);
+        QCOMPARE(item(window->contentItem(), "pageImage"), sheet.data());
+        backend.setSpread(false);
+        QCOMPARE(item(window->contentItem(), "pageImage"), sheet.data());
         // Zooming around a point keeps what is under it there.
         auto *view = item(window->contentItem(), "view");
         // A point well inside the page, where the view can keep it in place.

@@ -917,6 +917,7 @@ ApplicationWindow {
     property int turnDirection: 1
     property real turnProgress: 0
     property var pendingTurn: null
+    property int newSheets: 0
     readonly property bool turning: turnKind !== "" || pendingTurn !== null
 
     function transitionName(kind) {
@@ -955,7 +956,11 @@ ApplicationWindow {
         turnDirection = waiting.direction
         turnProgress = 0
         turnKind = waiting.kind
+        const left = backend.section
         waiting.action()
+        // The page left would move in again in place of the next one until that is drawn.
+        if (backend.section !== left)
+            ++newSheets
         turnAnimation.restart()
     }
     // A flipping page turns about the left of the text, not the window's
@@ -2700,10 +2705,15 @@ ApplicationWindow {
 
                                 Repeater {
                                     id: sheets
-                                    model: win.shownPages
+                                    // Not the pages themselves, so a sheet outlives a turn and keeps the last page
+                                    // until the next is drawn. Always two, as a new count would make them anew.
+                                    // A turn that plays does start on new sheets.
+                                    model: backend.paged ? [win.newSheets, win.newSheets] : []
                                     delegate: BookPage {
                                         id: pageSheet
-                                        required property int modelData
+                                        required property int index
+                                        readonly property int modelData: win.shownPages[index] ?? -1
+                                        visible: modelData >= 0
                                         page: modelData
                                         tint: win.tint
                                         crop: win.crop(modelData)

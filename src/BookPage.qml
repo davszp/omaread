@@ -56,7 +56,7 @@ Item {
             id: image
             objectName: "pageImage"
             anchors.fill: parent
-            source: "image://omaread/page/" + backend.bookId + "/" + sheet.page + sheet.tint
+            source: sheet.page < 0 ? "" : "image://omaread/page/" + backend.bookId + "/" + sheet.page + sheet.tint
             sourceSize: Qt.size(Math.round(width * Screen.devicePixelRatio), Math.round(height * Screen.devicePixelRatio))
             asynchronous: true
             retainWhileLoading: true
