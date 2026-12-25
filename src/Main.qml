@@ -2707,6 +2707,7 @@ ApplicationWindow {
                                         required property int index
                                         readonly property int modelData: win.shownPages[index] ?? 0
                                         page: modelData
+                                        turning: win.turnKind !== ""
                                         tint: win.tint
                                         crop: win.crop(modelData)
                                         highlight: theme.accent

@@ -11,6 +11,9 @@ Item {
     required property int page
     // "/<background>/<foreground>" to color the page like the theme, or "".
     required property string tint
+    // While a page turn plays, the last page isn't kept until the next is drawn:
+    // it would move in again in place of the next one.
+    property bool turning: false
     required property color highlight
     // The area dragged across the page, as fractions of it; empty for none.
     property rect selected: Qt.rect(0, 0, 0, 0)
@@ -58,7 +61,7 @@ Item {
             source: "image://omaread/page/" + backend.bookId + "/" + sheet.page + sheet.tint
             sourceSize: Qt.size(Math.round(width * Screen.devicePixelRatio), Math.round(height * Screen.devicePixelRatio))
             asynchronous: true
-            retainWhileLoading: backend.transition === "none"
+            retainWhileLoading: !sheet.turning
             fillMode: Image.PreserveAspectFit
         }
 

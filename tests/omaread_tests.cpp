@@ -4179,6 +4179,13 @@ private slots:
         QTest::keyClick(window, Qt::Key_PageDown);
         QCOMPARE(window->grabWindow().pixelColor(spread->mapToScene(QPointF(9, 9)).toPoint()), QColor(Qt::white));
         QTest::keyClick(window, Qt::Key_PageUp);
+        // So does the page itself when zoomed, with a moving page turn chosen too.
+        QTRY_COMPARE(item(window->contentItem(), "pageImage")->property("status").toInt(), 1);
+        backend.setTransition("slide");
+        window->setProperty("zoom", 1.5);
+        QCOMPARE(window->grabWindow().pixelColor(spread->mapToScene(QPointF(9, 9)).toPoint()), QColor(Qt::white));
+        window->setProperty("zoom", 1.0);
+        backend.setTransition("none");
         // Zooming around a point keeps what is under it there.
         auto *view = item(window->contentItem(), "view");
         // A point well inside the page, where the view can keep it in place.
