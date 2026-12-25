@@ -919,6 +919,7 @@ ApplicationWindow {
     property int turnDirection: 1
     property real turnProgress: 0
     property var pendingTurn: null
+    property int newSheets: 0
     readonly property bool turning: turnKind !== "" || pendingTurn !== null
 
     function transitionName(kind) {
@@ -957,7 +958,11 @@ ApplicationWindow {
         turnDirection = waiting.direction
         turnProgress = 0
         turnKind = waiting.kind
+        const left = backend.section
         waiting.action()
+        // The page left would move in again in place of the next one until that is drawn.
+        if (backend.section !== left)
+            ++newSheets
         turnAnimation.restart()
     }
     // A flipping page turns about the left of the text, not the window's
@@ -2702,10 +2707,15 @@ ApplicationWindow {
 
                                 Repeater {
                                     id: sheets
-                                    model: win.shownPages
+                                    // Not the pages themselves, so a sheet outlives a turn and keeps the last page
+                                    // until the next is drawn. Always two, as a new count would make them anew.
+                                    // A turn that plays does start on new sheets.
+                                    model: backend.paged ? [win.newSheets, win.newSheets] : []
                                     delegate: BookPage {
                                         id: pageSheet
-                                        required property int modelData
+                                        required property int index
+                                        readonly property int modelData: win.shownPages[index] ?? -1
+                                        visible: modelData >= 0
                                         page: modelData
                                         tint: win.tint
                                         crop: win.crop(modelData)
@@ -3017,16 +3027,19 @@ ApplicationWindow {
                     }
                 }
 
-                // The pages after these, drawn ahead so turning to them is instant.
+                // The pages around these, drawn once these are so turning to them is
+                // instant. Zoomed in, pages are large, so only the next.
                 Repeater {
-                    model: backend.paged ? win.shownPages.map(page => page + win.shownPages.length)
-                                                       .filter(page => page < backend.sectionCount) : []
+                    model: backend.paged && sheets.count > 0 && sheets.itemAt(0)?.drawn
+                           ? (win.zoom > 1 ? [1] : [-1, 2, 1]).reduce((all, turns) => all.concat(win.shownPages.map(page => page + turns * win.shownPages.length)), [])
+                                                              .filter(page => page >= 0 && page < backend.sectionCount) : []
                     delegate: Image {
+                        objectName: "pageAhead"
                         required property int modelData
                         visible: false
                         asynchronous: true
                         source: "image://omaread/page/" + backend.bookId + "/" + modelData + win.tint
-                        // The whole page, at the size the page shows it, as the page asks for it.
+                        // The whole page, rounded as the page itself is: a pixel off, and it would be drawn again.
                         sourceSize: Qt.size(Math.round(win.onPixel(spreadRow.pageHeight * win.aspect(modelData)) / win.crop(modelData).width),
                                             Math.round(win.onPixel(spreadRow.pageHeight) / win.crop(modelData).height))
                     }

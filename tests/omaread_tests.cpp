@@ -9,6 +9,7 @@
 #include <QMimeData>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQmlExpression>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickTextDocument>
@@ -1132,6 +1133,16 @@ private slots:
         open->set(book);
         QVERIFY(provider.requestImage("page/5/1", &size, QSize(200, 300)).width() > 1);
         QVERIFY(PageProvider::image(*book, "page/5/9", QSize(200, 300)).isNull());
+        // A page drawn is kept: with the file gone, only another size is blank.
+        QVERIFY(QFile::remove(book->path));
+        QVERIFY(provider.requestImage("page/5/1", &size, QSize(200, 300)).width() > 1);
+        QCOMPARE(provider.requestImage("page/5/1", &size, QSize(400, 600)).size(), QSize(1, 1));
+        // Closing the book lets go of its pages, and one still being drawn then isn't kept.
+        QCOMPARE(open->drawn.size(), 1);
+        open->set(nullptr);
+        QCOMPARE(open->drawn.size(), 0);
+        open->keep(book, "page/5/1@200x300", QImage(200, 300, QImage::Format_ARGB32));
+        QCOMPARE(open->drawn.size(), 0);
     }
 
     void backendRemembersWhereReadingStopped() {
@@ -1577,6 +1588,71 @@ private slots:
         QCOMPARE(again.target(), 0);
         again.removeHighlight(1);
         QCOMPARE(again.highlights().size(), 1);
+    }
+
+    void backendJoinsHighlights() {
+        QTemporaryDir state, files;
+        FakePicker picker;
+        Backend backend(state.path(), &picker);
+        backend.openFile(writeText(files.filePath("joined.txt"), "One two. Three four. Five six.\nSeven eight.\n"));
+        QTRY_VERIFY(backend.isOpen());
+        const QString all = backend.text();
+        const auto add = [&](const QString &words, const QString &color = "yellow") {
+            const int at = int(all.indexOf(words));
+            return backend.addHighlight(at, at + int(words.size()), words, color);
+        };
+        const auto texts = [&] {
+            QStringList list;
+            for (const QVariant &mark : backend.highlights())
+                list << mark.toMap().value("text").toString();
+            return list;
+        };
+        // Dragged on from inside the first into the next sentence.
+        QCOMPARE(add("One two."), 0);
+        backend.setHighlightNote(0, "Counting.");
+        QCOMPARE(add("two. Three"), 0);
+        QCOMPARE(texts(), QStringList{"One two. Three"});
+        QCOMPARE(backend.highlights()[0].toMap().value("note").toString(), QString("Counting."));
+        // Carried on from its end, with only a space between.
+        QCOMPARE(add("four."), 0);
+        QCOMPARE(texts(), QStringList{"One two. Three four."});
+        // Words inside one leave it whole.
+        QCOMPARE(add("Three"), 0);
+        QCOMPARE(texts(), QStringList{"One two. Three four."});
+        // Beside one of another color, or on the next line, it stays apart.
+        QCOMPARE(add("Five six.", "blue"), 1);
+        QCOMPARE(add("Seven", "blue"), 2);
+        QCOMPARE(texts(), QStringList({"One two. Three four.", "Five six.", "Seven"}));
+        // One across several joins them all, from the first's start to the last's end.
+        QCOMPARE(add("four. Five six.\nSeven eight", "green"), 0);
+        QCOMPARE(texts(), QStringList{"One two. Three four. Five six.\nSeven eight"});
+        QCOMPARE(backend.highlights()[0].toMap().value("color").toString(), QString("green"));
+        QCOMPARE(backend.highlights()[0].toMap().value("note").toString(), QString("Counting."));
+    }
+
+    void backendJoinsPageHighlights() {
+        QTemporaryDir state, files;
+        FakePicker picker;
+        Backend backend(state.path(), &picker);
+        backend.openFile(writePdf(files.path(), 2));
+        QTRY_VERIFY(backend.isOpen());
+        QCOMPARE(backend.addPageHighlight(0, 0.1, 0.1, 0.3, 0.1, "yellow"), 0);
+        backend.setHighlightNote(0, "Above.");
+        // Apart from it, and on another page.
+        QCOMPARE(backend.addPageHighlight(0, 0.6, 0.25, 0.2, 0.1, "yellow"), 1);
+        QCOMPARE(backend.addPageHighlight(1, 0.1, 0.1, 0.3, 0.1, "yellow"), 2);
+        // Over the first alone.
+        QCOMPARE(backend.addPageHighlight(0, 0.2, 0.15, 0.5, 0.05, "blue"), 0);
+        QCOMPARE(backend.highlights().size(), 3);
+        // Over the first again, and grown by it to reach the second.
+        QCOMPARE(backend.addPageHighlight(0, 0.15, 0.19, 0.05, 0.08, "blue"), 0);
+        QCOMPARE(backend.highlights().size(), 2);
+        const QVariantMap mark = backend.highlights()[0].toMap();
+        QCOMPARE(mark.value("x").toDouble(), 0.1);
+        QCOMPARE(mark.value("y").toDouble(), 0.1);
+        QCOMPARE(mark.value("width").toDouble(), 0.7);
+        QCOMPARE(mark.value("height").toDouble(), 0.25);
+        QCOMPARE(mark.value("note").toString(), QString("Above."));
     }
 
     void commandsPrintHighlights() {
@@ -4167,6 +4243,17 @@ private slots:
         backend.openFile(writePdf(files.path(), 2));
         QTRY_VERIFY(backend.paged());
         auto *spread = item(window->contentItem(), "spread");
+        // The next page is drawn ahead and the last one kept: with the file away, neither is blank.
+        QTRY_VERIFY(item(window->contentItem(), "pageAhead") && item(window->contentItem(), "pageAhead")->property("status").toInt() == 1);
+        const QString pdf = files.filePath("paper.pdf");
+        QVERIFY(QFile::rename(pdf, pdf + ".away"));
+        for (const auto &[key, number] : {std::pair(Qt::Key_PageDown, 1), std::pair(Qt::Key_PageUp, 0)}) {
+            QTest::keyClick(window, key);
+            QTRY_COMPARE(backend.section(), number);
+            QTRY_COMPARE(item(window->contentItem(), "pageImage")->property("status").toInt(), 1);
+            QVERIFY(item(window->contentItem(), "pageImage")->implicitWidth() > 1);
+        }
+        QVERIFY(QFile::rename(pdf + ".away", pdf));
         const double whole = spread->width() / spread->height();
         // C trims the margins: the page shown is its content, a different shape.
         QTest::keyClick(window, Qt::Key_C);
@@ -4184,6 +4271,38 @@ private slots:
                 QVERIFY2(qAbs(edge * scale - qRound(edge * scale)) < 0.01, qPrintable(QString::number(edge * scale)));
             QCOMPARE(QSizeF(drawn->implicitWidth() * scale, drawn->implicitHeight() * scale).toSize(), (covers.size() * scale).toSize());
         }
+        // The last page stays until the next is drawn: the window behind never shows.
+        QTRY_COMPARE(item(window->contentItem(), "pageImage")->property("status").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_PageDown);
+        QCOMPARE(window->grabWindow().pixelColor((spread->mapToScene(QPointF(9, 9)) * window->devicePixelRatio()).toPoint()), QColor(Qt::white));
+        QTest::keyClick(window, Qt::Key_PageUp);
+        // So does the page itself when zoomed, with a moving page turn chosen too.
+        QTRY_COMPARE(item(window->contentItem(), "pageImage")->property("status").toInt(), 1);
+        backend.setTransition("slide");
+        window->setProperty("zoom", 1.5);
+        QCOMPARE(window->grabWindow().pixelColor((spread->mapToScene(QPointF(9, 9)) * window->devicePixelRatio()).toPoint()), QColor(Qt::white));
+        // A turn that stays on the page doesn't stop it from being drawn.
+        QPointer<QQuickItem> sheet = item(window->contentItem(), "pageImage");
+        QQmlExpression(qmlContext(window), window, "turn(1, () => {})").evaluate();
+        QTRY_COMPARE(window->property("turnKind").toString(), QString("slide"));
+        QTRY_VERIFY(!window->property("turning").toBool());
+        QTRY_COMPARE(sheet->property("status").toInt(), 1);
+        window->setProperty("zoom", 1.0);
+        // One to the next page starts on a new sheet, so the last page isn't there to move in again.
+        QTest::keyClick(window, Qt::Key_PageDown);
+        QTRY_COMPARE(backend.section(), 1);
+        QTRY_VERIFY(!sheet);
+        QTRY_VERIFY(!window->property("turning").toBool());
+        backend.setTransition("none");
+        QTest::keyClick(window, Qt::Key_PageUp);
+        QTRY_COMPARE(item(window->contentItem(), "pageImage")->property("status").toInt(), 1);
+        // Going from one page to two and back keeps the sheet, and so its page, too.
+        sheet = item(window->contentItem(), "pageImage");
+        backend.setSpread(true);
+        QCOMPARE(window->property("shownPages").value<QJSValue>().property("length").toInt(), 2);
+        QCOMPARE(item(window->contentItem(), "pageImage"), sheet.data());
+        backend.setSpread(false);
+        QCOMPARE(item(window->contentItem(), "pageImage"), sheet.data());
         // Zooming around a point keeps what is under it there.
         auto *view = item(window->contentItem(), "view");
         // A point well inside the page, where the view can keep it in place.
@@ -6164,6 +6283,14 @@ private slots:
         // A Material popup animates out: `opened` drops at once, `visible` after.
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
+        // Escape closes it even when something behind it has the keys.
+        QTest::keyClick(window, '?');
+        QTRY_VERIFY(help->property("opened").toBool());
+        QVERIFY(QMetaObject::invokeMethod(window, "giveKeysBack"));
+        QTRY_VERIFY(!help->property("activeFocus").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+        QVERIFY(backend.isOpen());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

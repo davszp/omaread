@@ -4,8 +4,15 @@ QImage PageProvider::requestImage(const QString &id, QSize *size, const QSize &r
     QImage result;
     if (id == "grain/white" || id == "grain/black")
         result = grain(id == "grain/white" ? Qt::white : Qt::black);
-    else if (const auto book = m_open->get())
-        result = image(*book, id, requestedSize);
+    else if (const auto book = m_open->get()) {
+        const QString key = QString("%1@%2x%3").arg(id).arg(requestedSize.width()).arg(requestedSize.height());
+        result = m_open->kept(key);
+        if (result.isNull()) {
+            result = image(*book, id, requestedSize);
+            if (!result.isNull())
+                m_open->keep(book, key, result);
+        }
+    }
     // A request for a book that has since been closed or replaced is
     // answered, blank, rather than failed: its image is about to be replaced.
     if (result.isNull()) {

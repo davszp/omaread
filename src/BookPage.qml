@@ -22,6 +22,7 @@ Item {
     // content when the white margins are trimmed.
     property rect crop: Qt.rect(0, 0, 1, 1)
     clip: crop.width < 1 || crop.height < 1
+    readonly property bool drawn: image.status === Image.Ready
 
     // A link on the page: another page of the book, or a web address.
     signal follow(int target, string url)
@@ -55,7 +56,7 @@ Item {
             id: image
             objectName: "pageImage"
             anchors.fill: parent
-            source: "image://omaread/page/" + backend.bookId + "/" + sheet.page + sheet.tint
+            source: sheet.page < 0 ? "" : "image://omaread/page/" + backend.bookId + "/" + sheet.page + sheet.tint
             // Qt asks for this times the window's scale: the pixels the page covers.
             sourceSize: Qt.size(Math.round(width), Math.round(height))
             asynchronous: true
