@@ -1856,15 +1856,30 @@ int Backend::addHighlight(int start, int end, const QString &text, const QString
         return -1;
     m_removals.clear();
     auto &marks = entry->highlights;
-    // What it overlaps gives way, and passes on its note.
+    const QString all = m_book->plainText(m_section);
+    // Whether nothing but spaces on one line parts two places in the text.
+    const auto meet = [&all](int from, int to) {
+        return from <= to && to <= all.size()
+            && std::all_of(all.cbegin() + from, all.cbegin() + to, [](QChar c) { return c.isSpace() && c != '\n'; });
+    };
+    // What it overlaps becomes part of it, and passes on its note. So does one
+    // of its own color that it carries on from, as into the next sentence.
+    int first = start, last = end;
     QStringList notes;
     marks.removeIf([&](const Highlight &h) {
-        const bool overlaps = h.section == m_section && h.start < end && start < h.end;
-        if (overlaps && !h.note.trimmed().isEmpty())
+        if (h.section != m_section || !h.area.isEmpty())
+            return false;
+        const bool overlaps = h.start < end && start < h.end;
+        if (!overlaps && (h.color != color || !(meet(h.end, start) || meet(end, h.start))))
+            return false;
+        first = std::min(first, h.start);
+        last = std::max(last, h.end);
+        if (!h.note.trimmed().isEmpty())
             notes << h.note.trimmed();
-        return overlaps;
+        return true;
     });
-    marks << Highlight{m_section, start, end, text.trimmed(), notes.join("\n\n"), color, {}};
+    const QString words = first == start && last == end ? text : all.mid(first, last - first);
+    marks << Highlight{m_section, first, last, words.trimmed(), notes.join("\n\n"), color, {}};
     std::sort(marks.begin(), marks.end(), [](const Highlight &a, const Highlight &b) {
         return std::tie(a.section, a.start) < std::tie(b.section, b.start);
     });
@@ -1875,19 +1890,23 @@ int Backend::addHighlight(int start, int end, const QString &text, const QString
 
 int Backend::addPageHighlight(int page, double x, double y, double width, double height, const QString &color) {
     Entry *entry = openEntry();
-    const QRectF area(x, y, width, height);
+    QRectF area(x, y, width, height);
     if (!m_canSave || !entry || !m_book || !m_book->paged() || area.isEmpty() || !highlightColors().contains(color))
         return -1;
     m_removals.clear();
     auto &marks = entry->highlights;
-    // What it overlaps on the page gives way, and passes on its note.
+    // What it overlaps on the page becomes part of it, and passes on its note.
+    // Grown to take one in, it can reach another, so it looks again until none is left.
     QStringList notes;
-    marks.removeIf([&](const Highlight &h) {
-        const bool overlaps = h.section == page && h.area.intersects(area);
-        if (overlaps && !h.note.trimmed().isEmpty())
+    const auto takeIn = [&](const Highlight &h) {
+        if (h.section != page || !h.area.intersects(area))
+            return false;
+        area = area.united(h.area);
+        if (!h.note.trimmed().isEmpty())
             notes << h.note.trimmed();
-        return overlaps;
-    });
+        return true;
+    };
+    while (marks.removeIf(takeIn) > 0) {}
     marks << Highlight{page, 0, 0, m_book->pageText(page, area).simplified(), notes.join("\n\n"), color, area};
     std::sort(marks.begin(), marks.end(), [](const Highlight &a, const Highlight &b) {
         return std::make_tuple(a.section, a.start, a.area.top()) < std::make_tuple(b.section, b.start, b.area.top());

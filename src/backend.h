@@ -353,7 +353,8 @@ public:
     Q_INVOKABLE bool toggleBookmark(double from, double to, const QString &text);
     Q_INVOKABLE void goToBookmark(int index);
     // Highlights in the section on view, by character positions in its text.
-    // A new one takes the place of any it overlaps, keeping their notes.
+    // A new one takes in any it overlaps, and any of its color it carries on
+    // from, keeping their notes.
     Q_INVOKABLE int addHighlight(int start, int end, const QString &text, const QString &color);
     // The highlight in this section at a character position, or -1.
     Q_INVOKABLE int highlightAt(int position) const;

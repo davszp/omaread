@@ -30,7 +30,7 @@ Like a printed book's running head, the footer names the part and chapter, "Part
 
 ## Highlights and notes
 
-Choose words with the mouse, or drag across a PDF's page, to highlight them in one of four colors, write a note on them, copy them, or look them up in a dictionary installed on the computer (`sdcv` or `dictd`). Resting the pointer on a highlight with a note shows the note, in the same card as a footnote's. `B` bookmarks the page. The notebook (`Ctrl+N`) lists every bookmark, highlight and note in reading order, and `C` there copies them all as Markdown; `omaread highlights book.epub` prints them, bookmarks included.
+Choose words with the mouse, or drag across a PDF's page, to highlight them in one of four colors, write a note on them, copy them, or look them up in a dictionary installed on the computer (`sdcv` or `dictd`). To make a highlight longer, highlight on from its end, or across it: the two become one, with its note. Resting the pointer on a highlight with a note shows the note, in the same card as a footnote's. `B` bookmarks the page. The notebook (`Ctrl+N`) lists every bookmark, highlight and note in reading order, and `C` there copies them all as Markdown; `omaread highlights book.epub` prints them, bookmarks included.
 
 ## The library
 

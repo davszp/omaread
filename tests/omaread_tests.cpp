@@ -1579,6 +1579,71 @@ private slots:
         QCOMPARE(again.highlights().size(), 1);
     }
 
+    void backendJoinsHighlights() {
+        QTemporaryDir state, files;
+        FakePicker picker;
+        Backend backend(state.path(), &picker);
+        backend.openFile(writeText(files.filePath("joined.txt"), "One two. Three four. Five six.\nSeven eight.\n"));
+        QTRY_VERIFY(backend.isOpen());
+        const QString all = backend.text();
+        const auto add = [&](const QString &words, const QString &color = "yellow") {
+            const int at = int(all.indexOf(words));
+            return backend.addHighlight(at, at + int(words.size()), words, color);
+        };
+        const auto texts = [&] {
+            QStringList list;
+            for (const QVariant &mark : backend.highlights())
+                list << mark.toMap().value("text").toString();
+            return list;
+        };
+        // Dragged on from inside the first into the next sentence.
+        QCOMPARE(add("One two."), 0);
+        backend.setHighlightNote(0, "Counting.");
+        QCOMPARE(add("two. Three"), 0);
+        QCOMPARE(texts(), QStringList{"One two. Three"});
+        QCOMPARE(backend.highlights()[0].toMap().value("note").toString(), QString("Counting."));
+        // Carried on from its end, with only a space between.
+        QCOMPARE(add("four."), 0);
+        QCOMPARE(texts(), QStringList{"One two. Three four."});
+        // Words inside one leave it whole.
+        QCOMPARE(add("Three"), 0);
+        QCOMPARE(texts(), QStringList{"One two. Three four."});
+        // Beside one of another color, or on the next line, it stays apart.
+        QCOMPARE(add("Five six.", "blue"), 1);
+        QCOMPARE(add("Seven", "blue"), 2);
+        QCOMPARE(texts(), QStringList({"One two. Three four.", "Five six.", "Seven"}));
+        // One across several joins them all, from the first's start to the last's end.
+        QCOMPARE(add("four. Five six.\nSeven eight", "green"), 0);
+        QCOMPARE(texts(), QStringList{"One two. Three four. Five six.\nSeven eight"});
+        QCOMPARE(backend.highlights()[0].toMap().value("color").toString(), QString("green"));
+        QCOMPARE(backend.highlights()[0].toMap().value("note").toString(), QString("Counting."));
+    }
+
+    void backendJoinsPageHighlights() {
+        QTemporaryDir state, files;
+        FakePicker picker;
+        Backend backend(state.path(), &picker);
+        backend.openFile(writePdf(files.path(), 2));
+        QTRY_VERIFY(backend.isOpen());
+        QCOMPARE(backend.addPageHighlight(0, 0.1, 0.1, 0.3, 0.1, "yellow"), 0);
+        backend.setHighlightNote(0, "Above.");
+        // Apart from it, and on another page.
+        QCOMPARE(backend.addPageHighlight(0, 0.6, 0.25, 0.2, 0.1, "yellow"), 1);
+        QCOMPARE(backend.addPageHighlight(1, 0.1, 0.1, 0.3, 0.1, "yellow"), 2);
+        // Over the first alone.
+        QCOMPARE(backend.addPageHighlight(0, 0.2, 0.15, 0.5, 0.05, "blue"), 0);
+        QCOMPARE(backend.highlights().size(), 3);
+        // Over the first again, and grown by it to reach the second.
+        QCOMPARE(backend.addPageHighlight(0, 0.15, 0.19, 0.05, 0.08, "blue"), 0);
+        QCOMPARE(backend.highlights().size(), 2);
+        const QVariantMap mark = backend.highlights()[0].toMap();
+        QCOMPARE(mark.value("x").toDouble(), 0.1);
+        QCOMPARE(mark.value("y").toDouble(), 0.1);
+        QCOMPARE(mark.value("width").toDouble(), 0.7);
+        QCOMPARE(mark.value("height").toDouble(), 0.25);
+        QCOMPARE(mark.value("note").toString(), QString("Above."));
+    }
+
     void commandsPrintHighlights() {
         QTemporaryDir state, files;
         FakePicker picker;
@@ -6154,6 +6219,14 @@ private slots:
         // A Material popup animates out: `opened` drops at once, `visible` after.
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
+        // Escape closes it even when something behind it has the keys.
+        QTest::keyClick(window, '?');
+        QTRY_VERIFY(help->property("opened").toBool());
+        QVERIFY(QMetaObject::invokeMethod(window, "giveKeysBack"));
+        QTRY_VERIFY(!help->property("activeFocus").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+        QVERIFY(backend.isOpen());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
