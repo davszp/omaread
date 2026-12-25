@@ -1134,6 +1134,12 @@ private slots:
         QVERIFY(QFile::remove(book->path));
         QVERIFY(provider.requestImage("page/5/1", &size, QSize(200, 300)).width() > 1);
         QCOMPARE(provider.requestImage("page/5/1", &size, QSize(400, 600)).size(), QSize(1, 1));
+        // Closing the book lets go of its pages, and one still being drawn then isn't kept.
+        QCOMPARE(open->drawn.size(), 1);
+        open->set(nullptr);
+        QCOMPARE(open->drawn.size(), 0);
+        open->keep(book, "page/5/1@200x300", QImage(200, 300, QImage::Format_ARGB32));
+        QCOMPARE(open->drawn.size(), 0);
     }
 
     void backendRemembersWhereReadingStopped() {

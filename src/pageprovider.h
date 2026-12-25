@@ -13,6 +13,8 @@
 struct OpenBook {
     QMutex mutex;
     std::shared_ptr<const Book> book;
+    // The images last drawn from it, in KiB: some seven pages filling a 4K screen, as Qt lets go of ones so large.
+    QCache<QString, QImage> drawn{256 * 1024};
 
     std::shared_ptr<const Book> get() {
         QMutexLocker lock(&mutex);
@@ -21,6 +23,18 @@ struct OpenBook {
     void set(std::shared_ptr<const Book> next) {
         QMutexLocker lock(&mutex);
         book = std::move(next);
+        drawn.clear();
+    }
+    QImage kept(const QString &key) {
+        QMutexLocker lock(&mutex);
+        const QImage *image = drawn.object(key);
+        return image ? *image : QImage();
+    }
+    // Not kept if the book was closed or replaced while the image was drawn.
+    void keep(const std::shared_ptr<const Book> &from, const QString &key, const QImage &image) {
+        QMutexLocker lock(&mutex);
+        if (from == book)
+            drawn.insert(key, new QImage(image), image.sizeInBytes() / 1024 + 1);
     }
 };
 
@@ -45,7 +59,4 @@ public:
 
 private:
     std::shared_ptr<OpenBook> m_open;
-    // The images last drawn, in KiB: some seven pages filling a 4K screen, as Qt lets go of ones so large.
-    QMutex m_drawnMutex;
-    QCache<QString, QImage> m_drawn{256 * 1024};
 };
