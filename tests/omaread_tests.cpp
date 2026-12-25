@@ -4174,6 +4174,16 @@ private slots:
         QTRY_VERIFY(qAbs(spread->width() / spread->height() - whole) > 0.01);
         QTest::keyClick(window, Qt::Key_C);
         QVERIFY(!backend.trimMargins());
+        QTRY_COMPARE(item(window->contentItem(), "pageImage")->property("status").toInt(), 1);
+        // It's drawn at just the pixels it covers, and on whole ones, whatever the scale.
+        {
+            const double scale = window->devicePixelRatio();
+            auto *drawn = item(window->contentItem(), "pageImage");
+            const QRectF covers = drawn->mapRectToScene(drawn->boundingRect());
+            for (const double edge : {covers.left(), covers.top(), covers.width(), covers.height()})
+                QVERIFY2(qAbs(edge * scale - qRound(edge * scale)) < 0.01, qPrintable(QString::number(edge * scale)));
+            QCOMPARE(QSizeF(drawn->implicitWidth() * scale, drawn->implicitHeight() * scale).toSize(), (covers.size() * scale).toSize());
+        }
         // Zooming around a point keeps what is under it there.
         auto *view = item(window->contentItem(), "view");
         // A point well inside the page, where the view can keep it in place.
